@@ -1002,12 +1002,42 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Dishes WITH photography — Editorial 2-column cards */
+.menu-photo-credits {
+  margin-block: 16px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.menu-photo-credits summary {
+  width: fit-content;
+  padding-block: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.menu-photo-credits ul {
+  margin-block: 8px 0;
+  padding-inline-start: 22px;
+  list-style: disc;
+}
+
+.menu-photo-credits li + li {
+  margin-block-start: 6px;
+}
+
+.menu-photo-credits a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+/* Dishes WITH photography — Compact horizontal gastronomic rows */
 .dish-photo-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-  margin-bottom: 28px;
+  gap: 16px 24px;
+  margin-bottom: 24px;
 }
 
 .dish-photo-grid:last-child {
@@ -1015,29 +1045,20 @@
 }
 
 .dish-photo-grid.is-single {
-  grid-template-columns: minmax(0, 780px);
-}
-
-.dish-photo-grid.is-single .dish-card {
-  display: grid;
-  grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
-  align-items: stretch;
-}
-
-.dish-photo-grid.is-single .dish-card-photo {
-  height: 100%;
-  aspect-ratio: 4 / 3;
+  grid-template-columns: minmax(0, 680px);
 }
 
 .dish-text-list.is-single {
-  grid-template-columns: minmax(0, 780px);
+  grid-template-columns: minmax(0, 680px);
 }
 
 .dish-card {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
   min-width: 0;
-  overflow: hidden;
+  padding: 14px 16px;
   border-radius: var(--radius-md);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1047,7 +1068,7 @@
 .dish-card:hover {
   border-color: var(--line-strong);
   box-shadow: var(--shadow-sm);
-  transform: translateY(-2px);
+  transform: translateY(-1px);
 }
 
 .dish-card.is-selected,
@@ -1057,27 +1078,30 @@
 }
 
 .dish-card-media {
+  width: 112px;
+  height: 84px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--surface-alt);
+  flex-shrink: 0;
 }
 
 .dish-card-photo {
   width: 100%;
-  aspect-ratio: 16 / 10;
+  height: 100%;
+  aspect-ratio: 4 / 3;
   object-fit: cover;
   transition: transform var(--duration-slow) var(--ease-editorial);
 }
 
 .dish-card:hover .dish-card-photo {
-  transform: scale(1.04);
+  transform: scale(1.05);
 }
 
 .dish-card-body {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 18px 20px 20px;
+  gap: 6px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -1086,14 +1110,14 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
 }
 
 .dish-card-head h4,
 .dish-entry-head h4 {
-  font-size: clamp(22px, 2vw, 26px);
+  font-size: clamp(20px, 1.8vw, 24px);
   font-weight: 500;
-  line-height: 1.14;
+  line-height: 1.15;
   color: var(--espresso);
 }
 
@@ -2460,11 +2484,6 @@ body:has(.date-dialog[open]) { overflow: hidden; }
   .dish-text-list.is-single {
     grid-template-columns: 1fr;
   }
-
-  .dish-photo-grid.is-single .dish-card {
-    display: flex;
-    flex-direction: column;
-  }
 }
 
 @media (max-width: 640px) {
@@ -2531,6 +2550,22 @@ body:has(.date-dialog[open]) { overflow: hidden; }
 
   .dish-leader {
     display: none;
+  }
+
+  .dish-card {
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .dish-card-media {
+    width: 88px;
+    height: 66px;
+  }
+
+  .dish-card-head {
+    flex-wrap: wrap;
+    gap: 4px 10px;
   }
 
   .dish-entry-head {

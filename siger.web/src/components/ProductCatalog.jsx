@@ -3,6 +3,7 @@ import { getCategories, getProducts } from '../api/catalogApi'
 import { formatAmount } from '../utils/format'
 import { groupProducts, sortCategories } from '../utils/catalog'
 import { MAX_PRODUCT_QUANTITY } from '../config/preorder'
+import menuPhotoCredits from '../config/menuPhotoCredits.json'
 import ProductImage from './ProductImage'
 
 export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled = false, compact = false }) {
@@ -146,6 +147,20 @@ export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled
                 onClick={() => setFilter({ ...filter, page: filter.page + 1 })}>Siguiente</button>
             </nav>
           )}
+          <details className="menu-photo-credits">
+            <summary>Créditos fotográficos</summary>
+            <p>Imágenes ilustrativas. Las fotografías de Wikimedia Commons se recortaron a 640 × 480 y se convirtieron a WebP. Las versiones recortadas conservan la licencia indicada.</p>
+            <ul>
+              {menuPhotoCredits.map(({ name, author, title, source, license, licenseUrl, generatedBy }) => (
+                <li key={name}>
+                  <strong>{name}.</strong>{' '}
+                  {generatedBy ? `Imagen generada con ${generatedBy}.` : (
+                    <>{author} · <a href={source}>{title}</a> · <a href={licenseUrl}>{license}</a></>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </details>
         </>
       )}
     </div>

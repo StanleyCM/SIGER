@@ -41,12 +41,32 @@ describe('Catálogo agrupado y cantidades de preorden', () => {
     render(<ProductCatalog />)
     await screen.findByRole('heading', { name: 'Bruschetta de tomate' })
     expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))
-      .toEqual(['Entradas', 'Platos fuertes', 'Bebidas', 'Postres', 'Acompañamientos', 'Especiales'])
+      .toEqual(['Entradas', 'Platos fuertes', 'Postres', 'Bebidas', 'Acompañamientos', 'Especiales'])
     const entries = within(screen.getByRole('region', { name: 'Entradas' }))
     expect(entries.getAllByRole('article')).toHaveLength(2)
     expect(entries.getByRole('heading', { name: 'Croquetas de queso' })).toBeInTheDocument()
     expect(entries.queryByRole('heading', { name: 'Cheesecake' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Agregar/ })).not.toBeInTheDocument()
+    expect(fetch.mock.calls.some(([url]) => {
+      const { searchParams } = new URL(url)
+      return searchParams.get('pageSize') === '36' && searchParams.get('pageNumber') === '1'
+    })).toBe(true)
+  })
+
+  it('mantiene los créditos plegados y muestra la procedencia de las 30 imágenes', async () => {
+    const user = userEvent.setup()
+    render(<ProductCatalog />)
+    const summary = await screen.findByText('Créditos fotográficos')
+    expect(summary.parentElement).not.toHaveAttribute('open')
+    await user.click(summary)
+    expect(summary.parentElement).toHaveAttribute('open')
+    const credits = within(summary.parentElement)
+    expect(credits.getAllByRole('listitem')).toHaveLength(30)
+    expect(credits.getAllByText('Imagen generada con Gemini.')).toHaveLength(3)
+    expect(credits.getAllByText('Imagen generada con OpenAI ImageGen.')).toHaveLength(9)
+    const links = credits.getAllByRole('link').map((link) => new URL(link.href))
+    expect(links.filter((url) => url.hostname === 'commons.wikimedia.org')).toHaveLength(18)
+    expect(links.filter((url) => url.hostname === 'creativecommons.org')).toHaveLength(18)
   })
 
   it('filtra una categoría por API y restaura todas agrupadas', async () => {

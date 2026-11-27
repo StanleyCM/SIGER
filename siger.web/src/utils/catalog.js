@@ -1,4 +1,11 @@
-const preferredCategories = ['entradas', 'platos fuertes', 'bebidas', 'postres']
+const preferredCategories = [
+  'entradas',
+  'ensaladas',
+  'pastas y risottos',
+  'platos fuertes',
+  'postres',
+  'bebidas',
+]
 
 export function sortCategories(categories) {
   const rank = (name) => {
