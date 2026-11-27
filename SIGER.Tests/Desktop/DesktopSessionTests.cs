@@ -916,8 +916,9 @@ public sealed class DesktopSessionTests
     [Fact]
     public async Task Admin_promotions_reservations_reports_and_audits_services_follow_api_contracts()
     {
-        var futureStart = Now.AddDays(2);
-        var futureEnd = Now.AddDays(10);
+        var testStartedAt = DateTimeOffset.UtcNow;
+        var futureStart = testStartedAt.AddDays(2);
+        var futureEnd = testStartedAt.AddDays(10);
 
         using var fixture = new Fixture(async (request, token) =>
         {
