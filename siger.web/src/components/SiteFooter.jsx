@@ -1,3 +1,16 @@
 export default function SiteFooter({ onHome, disabled }) {
-  return <footer className="site-footer"><button type="button" className="wordmark" disabled={disabled} onClick={onHome} aria-label="Superior Kitchen Essentials, volver al inicio">Superior<span>Kitchen Essentials</span></button><p>Buenos encuentros. Buena mesa.<small>Powered by SIGER</small></p></footer>
+  return (
+    <footer className="site-footer">
+      <div className="site-footer-inner">
+        <button type="button" className="wordmark footer-wordmark" disabled={disabled} onClick={onHome} aria-label="Superior Kitchen Essentials, volver al inicio">
+          Superior
+          <span>Kitchen Essentials</span>
+        </button>
+        <div className="site-footer-meta">
+          <p className="footer-motto">Buenos encuentros. Buena mesa.</p>
+          <small>Powered by SIGER</small>
+        </div>
+      </div>
+    </footer>
+  )
 }

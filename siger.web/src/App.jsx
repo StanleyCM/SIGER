@@ -45,16 +45,35 @@ export default function App() {
   return (
     <>
       <a className="skip-link" href="#contenido">Saltar al contenido</a>
-      <div id="inicio">
+      <div id="inicio" className="app-frame">
         <main id="contenido" ref={main} tabIndex={-1}>
-          <div hidden={view !== 'home'}><Hero /><HomeGallery /></div>
+          <div hidden={view !== 'home'} className="home-view">
+            <Hero />
+            <HomeGallery onNavigate={navigate} disabled={writing} />
+          </div>
           <div id="menu-view" className="page-shell internal-view" hidden={view !== 'menu'}>
-            {visited.menu && <><button className="back-home text-button" onClick={() => navigate('home')}>← Volver al inicio</button><MenuSection /></>}
+            {visited.menu && (
+              <>
+                <div className="internal-topbar">
+                  <button className="back-home text-button" type="button" onClick={() => navigate('home')}>← Volver al inicio</button>
+                  <span className="internal-brand" aria-hidden="true">Superior · Kitchen Essentials</span>
+                </div>
+                <MenuSection />
+              </>
+            )}
           </div>
           <div id="reservation-view" className="page-shell internal-view" hidden={view !== 'reservation'}>
-            {visited.reservation && <><button className="back-home text-button" disabled={writing} onClick={() => navigate('home')}>← Volver al inicio</button>
-              <ReservationFlow key={reservationSession} runWrite={runWrite} writing={writing}
-                onActiveChange={setHasReservation} onHome={() => navigate('home')} /></>}
+            {visited.reservation && (
+              <>
+                <div className="internal-topbar">
+                  <button className="back-home text-button" type="button" disabled={writing} onClick={() => navigate('home')}>← Volver al inicio</button>
+                  <button className="topbar-menu-link text-button" type="button" disabled={writing} onClick={() => navigate('menu')}>Ver menú</button>
+                  <span className="internal-brand" aria-hidden="true">Superior · Kitchen Essentials</span>
+                </div>
+                <ReservationFlow key={reservationSession} runWrite={runWrite} writing={writing}
+                  onActiveChange={setHasReservation} />
+              </>
+            )}
           </div>
         </main>
         <SiteFooter disabled={writing} onHome={() => navigate('home')} />

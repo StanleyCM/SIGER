@@ -6,7 +6,7 @@ import PreOrderConfirmation from './PreOrderConfirmation'
 import { restaurantImages } from '../restaurantImages'
 import { getPreOrder, getReservation, updateReservation } from '../api/reservationsApi'
 
-export default function ReservationFlow({ onHome, runWrite, writing, onActiveChange }) {
+export default function ReservationFlow({ runWrite, writing, onActiveChange }) {
   const [step, setStep] = useState('reservation')
   const [reservation, setReservation] = useState(null)
   const [credential, setCredential] = useState(null)
@@ -28,6 +28,9 @@ export default function ReservationFlow({ onHome, runWrite, writing, onActiveCha
   const isFuture = reservation && Date.parse(reservation.reservationDateTime) > now
   const canEdit = isFuture && reservation.status === 'Pending'
   const canPreOrder = isFuture && ['Pending', 'Confirmed'].includes(reservation.status)
+  const isFormView = step === 'reservation' || Boolean(editing)
+  const isPreOrderView = !editing && step === 'preorder'
+
   useEffect(() => () => refreshRequest.current?.abort(), [])
   useEffect(() => {
     if (!reservationId) return
@@ -109,61 +112,106 @@ export default function ReservationFlow({ onHome, runWrite, writing, onActiveCha
   }
 
   return (
-    <section id="reservacion" className={`section reservation-section${!editing && ['choice', 'done'].includes(step) ? ' reservation-confirmed' : ''}`} aria-labelledby="reservation-title">
-      <div className="reservation-editorial"><p className="eyebrow">02 / Nos vemos a la mesa</p><h2 id="reservation-title">Un momento <span className="title-line">para <em>disfrutar.</em></span></h2>
-        <p>Nosotros ponemos la mesa.<br />Tú eliges el momento.</p>
-        <figure className="reservation-photo"><img src={restaurantImages.atmosphere.src} alt={restaurantImages.atmosphere.alt} width="1400" height="1000" loading="lazy" /></figure>
-        <p className="editorial-detail">Sin cuenta ni pago anticipado.<br />Añade una preorden después de reservar.</p></div>
-      <div className="reservation-content">
-      <ol className="steps" aria-label="Pasos de tu visita"><li className={step === 'reservation' ? 'current' : ''}>01 · Reservación</li>
-        <li className={step === 'preorder' ? 'current' : ''}>02 · Preorden opcional</li></ol>
-      <div className="flow-panel" ref={panel}>
-        {editing && <ReservationForm initialReservation={editing} availabilityToken={credential.token} onCancel={() => setEditing(null)}
-          runWrite={runWrite} blocked={!canEdit} onCheckWrite={checkEdit}
-          onSubmitReservation={(body) => updateReservation(reservation.id, credential.token, body)}
-          onCreated={(result) => {
-            applyReservation(result)
-            setUpdated(true)
-            setEditing(null)
-          }} />}
-        <div hidden={editing}>
-        {step === 'reservation' ? <ReservationForm onCreated={created} runWrite={runWrite} /> : (
-          <div className="reservation-confirmation">
-            <header className="confirmation-header">
-              <p className="eyebrow">Tu reserva actual</p>
-              <h3 className="confirmation-title" tabIndex="-1" ref={heading}>{step === 'preorder' ? 'Elige tu preorden' : updated ? 'Reserva actualizada' : 'Reserva recibida'}</h3>
-            </header>
-            <ReservationSummary reservation={reservation} />
-            <div className="confirmation-edit">
-              {credential && <button className="text-button" type="button" disabled={writing || checking}
-                onClick={refresh}>{checking ? 'Consultando estado…' : 'Consultar estado'}</button>}
-              {canEdit && credential && <button className="button button-small button-outline" type="button" disabled={writing || checking}
-                onClick={() => setEditing(reservation)}>Editar reserva</button>}
-              {preorder && <button className="text-button" type="button" onClick={() => preorderSummary.current?.focus()}>Ver preorden</button>}
-            </div>
-            {refreshError && <p className="error-message" role="alert">{refreshError}</p>}
-            {refreshMessage && <p className="field-hint" role="status">{refreshMessage}</p>}
-            {!preorder && step !== 'preorder' && credential && canPreOrder && <div className="choice-panel"><h4>¿Deseas realizar una preorden?</h4>
-              <p>Elige tus platos con anticipación para tu próxima visita.</p>
-              <button className="button confirmation-primary" type="button" disabled={checking} onClick={() => setStep('preorder')}>Hacer preorden</button>
-            </div>}
-            {step === 'preorder' && <PreOrderBuilder reservationId={reservation.id} token={credential.token} expiresAt={credential.expiresAt}
-              busy={preorderBusy} setBusy={setPreorderBusy}
-              runWrite={runWrite} blocked={checking || preorderUncertain || !canPreOrder}
-              onUncertain={(message) => { setPreorderUncertain(true); setRefreshMessage(''); setRefreshError(message) }}
-              onCreated={(result) => { setPreorder(result); setRefreshMessage(''); setRefreshError(''); setStep('done') }} onFinish={finish} />}
-            {step === 'done' && preorder && <div className="completion" role="status" tabIndex="-1" ref={preorderSummary}><PreOrderConfirmation preorder={preorder} reservationStatus={reservation.status} />
-              </div>}
-            <p className="field-hint">Si recargas o cierras la página, perderás el acceso desde esta sesión. Guarda el número para identificar tu solicitud con el restaurante.</p>
-            <div className="confirmation-footer">
-              <button className="button button-small button-outline confirmation-new" type="button" disabled={writing || checking}
-                onClick={newReservation}>Nueva reserva</button>
-              <button className="text-button" type="button" disabled={writing} onClick={onHome}>Volver al inicio ↑</button>
-            </div>
-          </div>
+    <section id="reservacion"
+      className={`section reservation-section${isFormView ? ' mode-form' : isPreOrderView ? ' mode-preorder' : ' mode-summary'}`}
+      aria-labelledby="reservation-title">
+
+      {isFormView && (
+        <aside className="reservation-aside">
+          <p className="eyebrow">Reservaciones</p>
+          <h2 id="reservation-title">Un momento <span className="title-line">para <em>disfrutar.</em></span></h2>
+          <p className="reservation-aside-copy">Sin cuenta ni pago anticipado. Después de confirmar podrás añadir una preorden opcional.</p>
+          <figure className="reservation-photo">
+            <img src={restaurantImages.atmosphere.src} alt={restaurantImages.atmosphere.alt} width="1400" height="1000" loading="lazy" />
+          </figure>
+        </aside>
+      )}
+
+      <div className="reservation-content" ref={panel}>
+        {!isFormView && <h2 id="reservation-title" className="sr-only">Tu reservación</h2>}
+
+        <ol className="steps" aria-label="Pasos de tu visita">
+          <li className={step === 'reservation' ? 'current' : 'done'}>01 · Reservación</li>
+          <li className={step === 'preorder' ? 'current' : preorder ? 'done' : ''}>02 · Preorden opcional</li>
+        </ol>
+
+        {editing && (
+          <ReservationForm initialReservation={editing} availabilityToken={credential.token} onCancel={() => setEditing(null)}
+            runWrite={runWrite} blocked={!canEdit} onCheckWrite={checkEdit}
+            onSubmitReservation={(body) => updateReservation(reservation.id, credential.token, body)}
+            onCreated={(result) => {
+              applyReservation(result)
+              setUpdated(true)
+              setEditing(null)
+            }} />
         )}
+
+        <div hidden={Boolean(editing)}>
+          {step === 'reservation' ? (
+            <ReservationForm onCreated={created} runWrite={runWrite} />
+          ) : (
+            <div className="reservation-confirmation">
+              <header className="confirmation-header">
+                <p className="eyebrow">{isPreOrderView ? 'Paso 02 · Selección anticipada' : 'Confirmación de solicitud'}</p>
+                <h3 className="confirmation-title" tabIndex="-1" ref={heading}>
+                  {isPreOrderView ? 'Elige tu preorden' : updated ? 'Reserva actualizada' : 'Reserva recibida'}
+                </h3>
+              </header>
+
+              <ReservationSummary reservation={reservation} compact={isPreOrderView} />
+
+              <div className="confirmation-toolbar" role="group" aria-label="Gestionar esta reserva">
+                {credential && (
+                  <button className="button button-small button-outline" type="button" disabled={writing || checking} onClick={refresh}>
+                    {checking ? 'Consultando estado…' : 'Consultar estado'}
+                  </button>
+                )}
+                {canEdit && credential && (
+                  <button className="button button-small button-outline" type="button" disabled={writing || checking}
+                    onClick={() => setEditing(reservation)}>Editar reserva</button>
+                )}
+                {preorder && (
+                  <button className="text-button" type="button" onClick={() => preorderSummary.current?.focus()}>Ver preorden</button>
+                )}
+              </div>
+
+              {refreshError && <p className="error-message" role="alert">{refreshError}</p>}
+              {refreshMessage && <p className="field-hint status-feedback" role="status">{refreshMessage}</p>}
+
+              {!preorder && step !== 'preorder' && credential && canPreOrder && (
+                <div className="preorder-invite">
+                  <div className="preorder-invite-text">
+                    <p className="eyebrow">Opcional · Sin pago en línea</p>
+                    <h4>¿Deseas adelantar tus platos?</h4>
+                    <p>Selecciona tu preorden ahora; solo se activa en cocina cuando llegues al restaurante.</p>
+                  </div>
+                  <button className="button button-primary" type="button" disabled={checking} onClick={() => setStep('preorder')}>
+                    Hacer preorden
+                  </button>
+                </div>
+              )}
+
+              {step === 'preorder' && (
+                <PreOrderBuilder reservationId={reservation.id} token={credential.token} expiresAt={credential.expiresAt}
+                  busy={preorderBusy} setBusy={setPreorderBusy}
+                  runWrite={runWrite} blocked={checking || preorderUncertain || !canPreOrder}
+                  onUncertain={(message) => { setPreorderUncertain(true); setRefreshMessage(''); setRefreshError(message) }}
+                  onCreated={(result) => { setPreorder(result); setRefreshMessage(''); setRefreshError(''); setStep('done') }} onFinish={finish} />
+              )}
+
+              {step === 'done' && preorder && (
+                <div className="completion" role="status" tabIndex="-1" ref={preorderSummary}>
+                  <PreOrderConfirmation preorder={preorder} reservationStatus={reservation.status} />
+                </div>
+              )}
+
+              <div className="session-note">
+                <p className="field-hint">Si recargas o cierras la página perderás el acceso desde esta sesión. Conserva el número #{reservation.id} para identificar tu solicitud.</p>
+                <button className="text-button session-reset" type="button" disabled={writing || checking} onClick={newReservation}>Nueva reserva</button>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
       </div>
     </section>
   )

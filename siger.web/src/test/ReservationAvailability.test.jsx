@@ -25,6 +25,7 @@ describe('Disponibilidad real de horarios', () => {
     await chooseDate(user, 5)
     await waitFor(() => expect(screen.getByRole('radio', { name: '2:00 PM', exact: true })).toBeEnabled())
     expect(lunch()).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /Cena/ }))
     const full = screen.getByRole('radio', { name: '6:00 PM', exact: true })
     expect(full).toBeDisabled()
     expect(full.closest('label')).toHaveClass('slot-choice')

@@ -5,12 +5,13 @@ import { groupProducts, sortCategories } from '../utils/catalog'
 import { MAX_PRODUCT_QUANTITY } from '../config/preorder'
 import ProductImage from './ProductImage'
 
-export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled = false }) {
+export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled = false, compact = false }) {
   const id = useId()
   const [filter, setFilter] = useState({ category: '', page: 1, attempt: 0 })
   const [result, setResult] = useState(null)
   const key = `${filter.category}:${filter.page}:${filter.attempt}`
   const loading = result?.key !== key
+  const sortedCategories = sortCategories(result?.categories || [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -24,20 +25,56 @@ export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled
     return () => controller.abort()
   }, [key, filter.category, filter.page])
 
-  return (
-    <div className="catalog" aria-busy={loading}>
-      <div className="catalog-toolbar">
-        <label htmlFor={id}>Categoría</label>
-        <select id={id} value={filter.category} disabled={disabled || loading}
-          onChange={(event) => setFilter({ ...filter, category: event.target.value, page: 1 })}>
-          <option value="">Todas las categorías</option>
-          {sortCategories(result?.categories || []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
-        </select>
+  function selectCategory(nextCategory) {
+    setFilter((current) => ({ ...current, category: nextCategory, page: 1 }))
+  }
+
+  function renderDishAction(product, quantity) {
+    if (!onAdd) return null
+    return (
+      <div className="dish-action">
+        {quantity === 0 ? (
+          <button className="button button-outline button-small dish-add" type="button" disabled={disabled}
+            aria-label={`Agregar ${product.name}`} onClick={() => onAdd(product)}>Agregar <span aria-hidden="true">+</span></button>
+        ) : (
+          <div className="quantity-control dish-quantity" role="group" aria-label={`Cantidad en preorden de ${product.name}`}>
+            <button type="button" disabled={disabled} aria-label={`Quitar una unidad de ${product.name}`} onClick={() => onDecrease(product.id)}>−</button>
+            <output aria-label={`Cantidad de ${product.name} en el catálogo`} aria-live="polite">{quantity}</output>
+            <button type="button" disabled={disabled || quantity >= MAX_PRODUCT_QUANTITY} aria-label={`Agregar una unidad de ${product.name}`} onClick={() => onAdd(product)}>+</button>
+          </div>
+        )}
       </div>
-      {loading ? <p className="empty-state" role="status">Cargando el menú…</p> : result.error ? (
+    )
+  }
+
+  return (
+    <div className={`catalog${compact ? ' catalog-compact' : ''}`} aria-busy={loading}>
+      <nav className="category-bar" aria-label="Categorías del menú">
+        <div className="category-strip">
+          <button type="button" className={`category-tab${filter.category === '' ? ' is-active' : ''}`}
+            disabled={disabled || loading} aria-pressed={filter.category === ''}
+            onClick={() => selectCategory('')}>Todas</button>
+          {sortedCategories.map((category) => {
+            const value = String(category.id)
+            const active = filter.category === value
+            return (
+              <button key={category.id} type="button" className={`category-tab${active ? ' is-active' : ''}`}
+                disabled={disabled || loading} aria-pressed={active}
+                onClick={() => selectCategory(value)}>{category.name}</button>
+            )
+          })}
+        </div>
+      </nav>
+
+      {loading ? (
+        <div className="catalog-loading" role="status">
+          <span className="loading-pulse" aria-hidden="true" />
+          <span>Cargando el menú…</span>
+        </div>
+      ) : result.error ? (
         <div className="error-message" role="alert">
           <p>{result.error}</p>
-          <button className="button button-outline" type="button" disabled={disabled}
+          <button className="button button-outline button-small" type="button" disabled={disabled}
             onClick={() => setFilter({ ...filter, attempt: filter.attempt + 1 })}>Volver a intentar</button>
         </div>
       ) : result.products.items.length === 0 ? (
@@ -45,42 +82,66 @@ export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled
       ) : (
         <>
           <div className="catalog-groups">
-            {groupProducts(result.categories, result.products.items).map((category) => (
-              <section className="catalog-category" key={category.id} aria-labelledby={`${id}-category-${category.id}`}>
-                <h3 className="category-title" id={`${id}-category-${category.id}`}>{category.name}</h3>
-                <div className="product-grid">
-                  {category.products.map((product) => {
-                    const quantity = items.find((item) => item.productId === product.id)?.quantity || 0
-                    return (
-                      <article className="product-card" key={product.id} aria-labelledby={`${id}-product-${product.id}`}>
-                        <ProductImage src={product.imageUrl} name={product.name} />
-                        <h4 id={`${id}-product-${product.id}`}>{product.name}</h4>
-                        {product.description && <p className="product-description">{product.description}</p>}
-                        <div className="product-bottom">
-                          <span className="price"><span className="sr-only">Precio: </span>{formatAmount(product.price)}</span>
-                          {onAdd && (quantity === 0 ? (
-                            <button className="button button-outline button-small product-add" type="button" disabled={disabled}
-                              aria-label={`Agregar ${product.name}`} onClick={() => onAdd(product)}>Agregar <span aria-hidden="true">+</span></button>
-                          ) : (
-                            <div className="quantity-control product-quantity" role="group" aria-label={`Cantidad en preorden de ${product.name}`}>
-                              <button type="button" disabled={disabled} aria-label={`Quitar una unidad de ${product.name}`} onClick={() => onDecrease(product.id)}>−</button>
-                              <output aria-label={`Cantidad de ${product.name} en el catálogo`} aria-live="polite">{quantity}</output>
-                              <button type="button" disabled={disabled || quantity >= MAX_PRODUCT_QUANTITY} aria-label={`Agregar una unidad de ${product.name}`} onClick={() => onAdd(product)}>+</button>
+            {groupProducts(result.categories, result.products.items).map((category) => {
+              const withPhoto = category.products.filter((product) => Boolean(product.imageUrl))
+              const withoutPhoto = category.products.filter((product) => !product.imageUrl)
+              return (
+                <section className="catalog-category" key={category.id} aria-labelledby={`${id}-category-${category.id}`}>
+                  <div className="category-heading">
+                    <h3 className="category-title" id={`${id}-category-${category.id}`}>{category.name}</h3>
+                    <span className="category-count" aria-hidden="true">{category.products.length}</span>
+                  </div>
+
+                  {withPhoto.length > 0 && (
+                    <div className={`dish-photo-grid${withPhoto.length === 1 ? ' is-single' : ''}`}>
+                      {withPhoto.map((product) => {
+                        const quantity = items.find((item) => item.productId === product.id)?.quantity || 0
+                        return (
+                          <article className={`dish-card${quantity > 0 ? ' is-selected' : ''}`}
+                            key={product.id} aria-labelledby={`${id}-product-${product.id}`}>
+                            <ProductImage src={product.imageUrl} name={product.name} />
+                            <div className="dish-card-body">
+                              <div className="dish-card-head">
+                                <h4 id={`${id}-product-${product.id}`}>{product.name}</h4>
+                                <span className="price"><span className="sr-only">Precio: </span>{formatAmount(product.price)}</span>
+                              </div>
+                              {product.description && <p className="dish-description">{product.description}</p>}
+                              {renderDishAction(product, quantity)}
                             </div>
-                          ))}
-                        </div>
-                      </article>
-                    )
-                  })}
-                </div>
-              </section>
-            ))}
+                          </article>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {withoutPhoto.length > 0 && (
+                    <div className={`dish-text-list${withoutPhoto.length === 1 ? ' is-single' : ''}`}>
+                      {withoutPhoto.map((product) => {
+                        const quantity = items.find((item) => item.productId === product.id)?.quantity || 0
+                        return (
+                          <article className={`dish-entry${quantity > 0 ? ' is-selected' : ''}`}
+                            key={product.id} aria-labelledby={`${id}-product-${product.id}`}>
+                            <div className="dish-entry-head">
+                              <h4 id={`${id}-product-${product.id}`}>{product.name}</h4>
+                              <span className="dish-leader" aria-hidden="true" />
+                              <span className="price"><span className="sr-only">Precio: </span>{formatAmount(product.price)}</span>
+                            </div>
+                            {product.description && <p className="dish-description">{product.description}</p>}
+                            {renderDishAction(product, quantity)}
+                          </article>
+                        )
+                      })}
+                    </div>
+                  )}
+                </section>
+              )
+            })}
           </div>
           {result.products.totalPages > 1 && (
             <nav className="pagination" aria-label="Páginas del menú">
               <button className="button button-outline button-small" type="button" disabled={disabled || filter.page === 1}
                 onClick={() => setFilter({ ...filter, page: filter.page - 1 })}>Anterior</button>
-              <span>Página {filter.page} de {result.products.totalPages}</span>
+              <span className="pagination-status">Página {filter.page} de {result.products.totalPages}</span>
               <button className="button button-outline button-small" type="button" disabled={disabled || filter.page >= result.products.totalPages}
                 onClick={() => setFilter({ ...filter, page: filter.page + 1 })}>Siguiente</button>
             </nav>
