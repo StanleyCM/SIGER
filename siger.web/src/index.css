@@ -1,7 +1,7 @@
 :root {
-  /* Typography */
-  --font-display: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
-  --font-sans: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  /* Typography — Instrument Serif (Editorial Display) + DM Sans (Contemporary Neo-Grotesque) */
+  --font-display: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  --font-sans: 'DM Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
 
   /* Brand Palette — Superior Kitchen Essentials (WCAG AA+ calibrated) */
   --canvas: #F5F0E4;
@@ -53,15 +53,19 @@
   --warning: #845516;
   --warning-surface: #F7ECD9;
 
-  /* Geometry & motion */
+  /* Geometry */
   --radius-sm: 8px;
   --radius-md: 14px;
   --radius-lg: 20px;
   --radius-pill: 999px;
+
+  /* Centralized Motion System — Movimiento Gastronómico Pausado */
   --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
-  --duration-fast: 180ms;
-  --duration-base: 320ms;
-  --duration-slow: 720ms;
+  --dur-micro: 160ms;
+  --duration-fast: 220ms;
+  --duration-base: 360ms;
+  --duration-slow: 760ms;
+  --duration-hero: 920ms;
 
   font-family: var(--font-sans);
   color: var(--ink);
@@ -74,6 +78,21 @@
 
 *, *::before, *::after {
   box-sizing: border-box;
+}
+
+/* Cohesive editorial selection colors (replaces browser default blue) */
+::selection {
+  background: rgba(110, 75, 50, 0.22);
+  color: var(--espresso);
+}
+
+.hero ::selection,
+.atmosphere ::selection,
+.terracotta-chapter ::selection,
+.site-footer ::selection,
+.pass-header ::selection {
+  background: rgba(221, 229, 182, 0.30);
+  color: var(--surface);
 }
 
 html {
@@ -99,6 +118,11 @@ button, a, input, textarea, select {
 
 button, a {
   touch-action: manipulation;
+}
+
+button, nav, summary, svg {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 a {
@@ -127,6 +151,7 @@ h1, h2, h3, h4, p {
 h1, h2, h3, h4 {
   font-family: var(--font-display);
   font-weight: 400;
+  font-optical-sizing: auto;
 }
 
 p {
@@ -136,6 +161,9 @@ p {
 img {
   max-width: 100%;
   display: block;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
 }
 
 figure {
@@ -182,6 +210,37 @@ section[id] {
   top: 14px;
 }
 
+/* View Transitions API — subtle editorial cross-fade while keeping floating dock steady */
+::view-transition-old(root) {
+  animation: vtFadeOut 200ms var(--ease-editorial) both;
+}
+
+::view-transition-new(root) {
+  animation: vtFadeIn 300ms var(--ease-editorial) both;
+}
+
+::view-transition-group(floating-dock) {
+  animation: none;
+}
+
+::view-transition-old(floating-dock) {
+  display: none;
+}
+
+::view-transition-new(floating-dock) {
+  animation: none;
+}
+
+@keyframes vtFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes vtFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -190,5 +249,9 @@ section[id] {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
   }
 }

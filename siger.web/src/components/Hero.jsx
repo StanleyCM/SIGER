@@ -4,7 +4,11 @@ export default function Hero() {
   return (
     <section className="hero" aria-labelledby="hero-title">
       <div className="hero-media" aria-hidden="true">
-        <img className="hero-image" src={restaurantImages.hero.src} alt={restaurantImages.hero.alt} width="1200" height="1500" fetchPriority="high" />
+        <picture>
+          <source media="(max-width: 767px)" srcSet="/images/shared-table-mobile.webp" />
+          <img className="hero-image" src={restaurantImages.hero.src} alt={restaurantImages.hero.alt}
+            width="1200" height="1800" fetchPriority="high" draggable={false} />
+        </picture>
       </div>
 
       <header className="hero-masthead" aria-hidden="true">
@@ -17,10 +21,14 @@ export default function Hero() {
         <div className="hero-stage-main">
           <p className="eyebrow hero-eyebrow">El gusto de encontrarnos</p>
           <h1 id="hero-title" className="hero-display">
-            <span className="hero-word-main">Superior</span>
-            <span className="hero-word-sub">
-              <span className="hero-sub-rule" aria-hidden="true" />
-              Kitchen Essentials
+            <span className="reveal-mask">
+              <span className="hero-word-main">Superior</span>
+            </span>
+            <span className="reveal-mask">
+              <span className="hero-word-sub">
+                <span className="hero-sub-rule" aria-hidden="true" />
+                Kitchen Essentials
+              </span>
             </span>
           </h1>
           <p className="hero-tagline">Sabores para compartir.</p>

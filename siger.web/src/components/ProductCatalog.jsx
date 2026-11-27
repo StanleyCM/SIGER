@@ -3,8 +3,9 @@ import { getCategories, getProducts } from '../api/catalogApi'
 import { formatAmount } from '../utils/format'
 import { groupProducts, sortCategories } from '../utils/catalog'
 import { MAX_PRODUCT_QUANTITY } from '../config/preorder'
-import menuPhotoCredits from '../config/menuPhotoCredits.json'
 import ProductImage from './ProductImage'
+
+const SKELETON_ITEMS = [0, 1, 2, 3, 4, 5]
 
 export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled = false, compact = false }) {
   const id = useId()
@@ -26,8 +27,9 @@ export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled
     return () => controller.abort()
   }, [key, filter.category, filter.page])
 
-  function selectCategory(nextCategory) {
+  function selectCategory(nextCategory, buttonEl) {
     setFilter((current) => ({ ...current, category: nextCategory, page: 1 }))
+    buttonEl?.scrollIntoView?.({ inline: 'center', block: 'nearest', behavior: 'smooth' })
   }
 
   function renderDishAction(product, quantity) {
@@ -54,23 +56,34 @@ export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled
         <div className="category-strip">
           <button type="button" className={`category-tab${filter.category === '' ? ' is-active' : ''}`}
             disabled={disabled || loading} aria-pressed={filter.category === ''}
-            onClick={() => selectCategory('')}>Todas</button>
+            onClick={(event) => selectCategory('', event.currentTarget)}>Todas</button>
           {sortedCategories.map((category) => {
             const value = String(category.id)
             const active = filter.category === value
             return (
               <button key={category.id} type="button" className={`category-tab${active ? ' is-active' : ''}`}
                 disabled={disabled || loading} aria-pressed={active}
-                onClick={() => selectCategory(value)}>{category.name}</button>
+                onClick={(event) => selectCategory(value, event.currentTarget)}>{category.name}</button>
             )
           })}
         </div>
       </nav>
 
       {loading ? (
-        <div className="catalog-loading" role="status">
-          <span className="loading-pulse" aria-hidden="true" />
-          <span>Cargando el menú…</span>
+        <div className="catalog-skeleton" role="status">
+          <span className="sr-only">Cargando el menú…</span>
+          <div className="skeleton-grid" aria-hidden="true">
+            {SKELETON_ITEMS.map((item) => (
+              <div className="skeleton-card" key={item}>
+                <div className="skeleton-thumb" />
+                <div className="skeleton-lines">
+                  <div className="skeleton-line is-title" />
+                  <div className="skeleton-line is-desc" />
+                  <div className="skeleton-line is-short" />
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       ) : result.error ? (
         <div className="error-message" role="alert">
@@ -147,20 +160,7 @@ export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled
                 onClick={() => setFilter({ ...filter, page: filter.page + 1 })}>Siguiente</button>
             </nav>
           )}
-          <details className="menu-photo-credits">
-            <summary>Créditos fotográficos</summary>
-            <p>Imágenes ilustrativas. Las fotografías de Wikimedia Commons se recortaron a 640 × 480 y se convirtieron a WebP. Las versiones recortadas conservan la licencia indicada.</p>
-            <ul>
-              {menuPhotoCredits.map(({ name, author, title, source, license, licenseUrl, generatedBy }) => (
-                <li key={name}>
-                  <strong>{name}.</strong>{' '}
-                  {generatedBy ? `Imagen generada con ${generatedBy}.` : (
-                    <>{author} · <a href={source}>{title}</a> · <a href={licenseUrl}>{license}</a></>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
+          <p className="menu-illustrative-note">Fotografías de carácter ilustrativo.</p>
         </>
       )}
     </div>

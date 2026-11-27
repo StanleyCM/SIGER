@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../App'
 import { availableSlots } from './availabilityFixture'
@@ -62,19 +62,21 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers() 
 
 async function fillReservation(user) {
   await user.click(screen.getByRole('button', { name: 'RESERVA', exact: true }))
-  fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Ana Pérez' } })
-  fireEvent.change(screen.getByLabelText('Teléfono'), { target: { value: '+58 412 1234567' } })
-  await user.click(screen.getByLabelText('Fecha'))
-  await user.click(screen.getByRole('button', { name: /domingo, 4 de octubre de 2026/i }))
-  await user.click(screen.getByRole('button', { name: /Cena/ }))
-  const slot = screen.getByRole('radio', { name: '7:00 PM', exact: true })
+  const form = within(screen.getByRole('form', { name: 'Solicitar reservación' }))
+  fireEvent.change(form.getByLabelText('Nombre'), { target: { value: 'Ana Pérez' } })
+  fireEvent.change(form.getByLabelText('Teléfono'), { target: { value: '+58 412 1234567' } })
+  await user.click(form.getByLabelText('Fecha'))
+  await user.click(form.getByRole('button', { name: /domingo, 4 de octubre de 2026/i }))
+  await user.click(form.getByRole('button', { name: /Cena/ }))
+  const slot = form.getByRole('radio', { name: '7:00 PM', exact: true })
   await waitFor(() => expect(slot).toBeEnabled())
   await user.click(slot)
+  return form
 }
 
 async function reserve(user) {
-  await fillReservation(user)
-  await user.click(screen.getByRole('button', { name: 'Solicitar reserva' }))
+  const form = await fillReservation(user)
+  await user.click(form.getByRole('button', { name: 'Solicitar reserva' }))
   await screen.findByRole('heading', { name: 'Reserva recibida' })
 }
 
@@ -106,8 +108,8 @@ describe('Base funcional de reservaciones y preórdenes', () => {
     const user = userEvent.setup()
     render(<App />)
     const release = delayWrite((url, options) => url.endsWith('/reservations') && options.method === 'POST')
-    await fillReservation(user)
-    await user.click(screen.getByRole('button', { name: 'Solicitar reserva' }))
+    const form = await fillReservation(user)
+    await user.click(form.getByRole('button', { name: 'Solicitar reserva' }))
     await tryNavigationDuringWrite(user, 'Solicitar reservación')
     release()
     await screen.findByRole('heading', { name: 'Reserva recibida' })

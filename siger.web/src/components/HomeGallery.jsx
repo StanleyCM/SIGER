@@ -8,7 +8,7 @@ export default function HomeGallery({ onNavigate, disabled }) {
 
   return (
     <>
-      {/* Chapter 01 — Editorial story with single focal photograph (no duplicated Hero photo) */}
+      {/* Chapter 01 — Editorial story with masked photograph reveal */}
       <section ref={chapterOneRef} className={`story-gallery reveal${chapterOneVisible ? ' is-visible' : ''}`} aria-labelledby="share-title">
         <span className="story-monogram" aria-hidden="true">S</span>
         <div className="story-grid">
@@ -28,15 +28,15 @@ export default function HomeGallery({ onNavigate, disabled }) {
             </dl>
           </div>
           <figure className="story-feature">
-            <div className="story-feature-frame">
-              <img src={restaurantImages.menu.src} alt={restaurantImages.menu.alt} width="800" height="1000" loading="lazy" />
+            <div className="story-feature-frame photo-reveal-mask">
+              <img src={restaurantImages.menu.src} alt={restaurantImages.menu.alt} width="800" height="1000" loading="lazy" draggable={false} />
             </div>
             <figcaption>Un anticipo del encuentro · Fotografía de inspiración</figcaption>
           </figure>
         </div>
       </section>
 
-      {/* Chapter 02 — High-contrast terracotta statement + tonal ribbon */}
+      {/* Chapter 02 — High-contrast terracotta statement + pausable tonal ribbon */}
       <section ref={chapterTwoRef} className={`terracotta-chapter reveal${chapterTwoVisible ? ' is-visible' : ''}`} aria-labelledby="table-chapter-title">
         <div className="terracotta-inner">
           <div className="terracotta-head">
@@ -48,8 +48,8 @@ export default function HomeGallery({ onNavigate, disabled }) {
             {onNavigate && (
               <button className="button button-terracotta-cta" type="button" disabled={disabled}
                 onClick={() => onNavigate('menu')}>
-                Explorar la carta
-                <span aria-hidden="true">→</span>
+                <span>Explorar la carta</span>
+                <svg className="btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10m-4-4 4 4-4 4" /></svg>
               </button>
             )}
           </div>
@@ -72,10 +72,11 @@ export default function HomeGallery({ onNavigate, disabled }) {
         </div>
       </section>
 
-      {/* Chapter 03 — Nocturnal espresso salon & invitation */}
+      {/* Chapter 03 — Nocturnal espresso salon with subtle CSS parallax */}
       <section ref={chapterThreeRef} className={`atmosphere reveal${chapterThreeVisible ? ' is-visible' : ''}`} aria-labelledby="atmosphere-title">
         <div className="atmosphere-arc" aria-hidden="true" />
-        <img className="atmosphere-image" src={restaurantImages.atmosphere.src} alt={restaurantImages.atmosphere.alt} width="1400" height="1000" loading="lazy" />
+        <img className="atmosphere-image" src={restaurantImages.atmosphere.src} alt={restaurantImages.atmosphere.alt}
+          width="1400" height="1000" loading="lazy" draggable={false} />
         <div className="atmosphere-stage">
           <p className="eyebrow atmosphere-eyebrow">03 / Tu mesa te espera</p>
           <h2 id="atmosphere-title">Quédate<br /><em>un momento.</em></h2>
@@ -83,7 +84,10 @@ export default function HomeGallery({ onNavigate, disabled }) {
           {onNavigate && (
             <div className="atmosphere-actions">
               <button className="button button-light" type="button" disabled={disabled}
-                onClick={() => onNavigate('reservation')}>Reservar mesa</button>
+                onClick={() => onNavigate('reservation')}>
+                <span>Reservar mesa</span>
+                <svg className="btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10m-4-4 4 4-4 4" /></svg>
+              </button>
             </div>
           )}
         </div>

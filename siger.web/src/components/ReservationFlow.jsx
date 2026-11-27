@@ -122,7 +122,7 @@ export default function ReservationFlow({ runWrite, writing, onActiveChange }) {
           <h2 id="reservation-title">Un momento <span className="title-line">para <em>disfrutar.</em></span></h2>
           <p className="reservation-aside-copy">Sin cuenta ni pago anticipado. Después de confirmar podrás añadir una preorden opcional.</p>
           <figure className="reservation-photo">
-            <img src={restaurantImages.atmosphere.src} alt={restaurantImages.atmosphere.alt} width="1400" height="1000" loading="lazy" />
+            <img src={restaurantImages.atmosphere.src} alt={restaurantImages.atmosphere.alt} width="1400" height="1000" loading="lazy" draggable={false} />
           </figure>
         </aside>
       )}
@@ -153,9 +153,16 @@ export default function ReservationFlow({ runWrite, writing, onActiveChange }) {
             <div className="reservation-confirmation">
               <header className="confirmation-header">
                 <p className="eyebrow">{isPreOrderView ? 'Paso 02 · Selección anticipada' : 'Confirmación de solicitud'}</p>
-                <h3 className="confirmation-title" tabIndex="-1" ref={heading}>
-                  {isPreOrderView ? 'Elige tu preorden' : updated ? 'Reserva actualizada' : 'Reserva recibida'}
-                </h3>
+                <div className="confirmation-title-row">
+                  {!isPreOrderView && (
+                    <span className="confirm-mark" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="10" /><path d="M8 12.5l2.6 2.6L16.5 9" /></svg>
+                    </span>
+                  )}
+                  <h3 className="confirmation-title" tabIndex="-1" ref={heading}>
+                    {isPreOrderView ? 'Elige tu preorden' : updated ? 'Reserva actualizada' : 'Reserva recibida'}
+                  </h3>
+                </div>
               </header>
 
               <ReservationSummary reservation={reservation} compact={isPreOrderView} />

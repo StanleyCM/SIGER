@@ -6,7 +6,7 @@ export default function ProductImage({ src, name }) {
   return (
     <div className="dish-card-media">
       <img className="dish-card-photo" src={src} alt={name} width="640" height="480"
-        loading="lazy" decoding="async" onError={() => setFailedSource(src)} />
+        loading="lazy" decoding="async" draggable={false} onError={() => setFailedSource(src)} />
     </div>
   )
 }

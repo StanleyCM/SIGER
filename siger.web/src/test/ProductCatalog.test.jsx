@@ -3,6 +3,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import ProductCatalog from '../components/ProductCatalog'
 import PreOrderBuilder from '../components/PreOrderBuilder'
+import SiteFooter from '../components/SiteFooter'
 
 const categories = [
   { id: 90, name: 'Especiales' }, { id: 14, name: 'Postres' },
@@ -53,20 +54,16 @@ describe('Catálogo agrupado y cantidades de preorden', () => {
     })).toBe(true)
   })
 
-  it('mantiene los créditos plegados y muestra la procedencia de las 30 imágenes', async () => {
-    const user = userEvent.setup()
-    render(<ProductCatalog />)
-    const summary = await screen.findByText('Créditos fotográficos')
-    expect(summary.parentElement).not.toHaveAttribute('open')
-    await user.click(summary)
-    expect(summary.parentElement).toHaveAttribute('open')
-    const credits = within(summary.parentElement)
-    expect(credits.getAllByRole('listitem')).toHaveLength(30)
-    expect(credits.getAllByText('Imagen generada con Gemini.')).toHaveLength(3)
-    expect(credits.getAllByText('Imagen generada con OpenAI ImageGen.')).toHaveLength(9)
-    const links = credits.getAllByRole('link').map((link) => new URL(link.href))
-    expect(links.filter((url) => url.hostname === 'commons.wikimedia.org')).toHaveLength(18)
-    expect(links.filter((url) => url.hostname === 'creativecommons.org')).toHaveLength(18)
+  it('conserva el aviso ilustrativo en el menú y la preorden sin enlazar créditos desde el pie', async () => {
+    const menu = render(<><ProductCatalog /><SiteFooter onHome={vi.fn()} /></>)
+    await screen.findByRole('heading', { name: 'Bruschetta de tomate' })
+    expect(screen.queryByText('Créditos fotográficos')).not.toBeInTheDocument()
+    expect(screen.getByText('Fotografías de carácter ilustrativo.')).toBeInTheDocument()
+
+    expect(within(screen.getByRole('contentinfo')).getByText('Powered by SIGER')).toBeInTheDocument()
+    menu.unmount()
+    renderPreorder()
+    expect(await screen.findByText('Fotografías de carácter ilustrativo.')).toBeInTheDocument()
   })
 
   it('filtra una categoría por API y restaura todas agrupadas', async () => {

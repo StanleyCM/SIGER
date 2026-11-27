@@ -195,7 +195,8 @@ export default function ReservationForm({ onCreated, initialReservation, availab
             <span>Horario disponible</span>
           </div>
 
-          <div className="service-segment" role="group" aria-label="Franja horaria">
+          <div className={`service-segment${currentGroup.label === reservationSlots[1]?.label ? ' is-second' : ''}`} role="group" aria-label="Franja horaria">
+            <span className="service-segment-indicator" aria-hidden="true" />
             {reservationSlots.map((group) => {
               const active = group.label === currentGroup.label
               const openCount = availabilityReady ? openCountFor(group) : null
@@ -224,7 +225,7 @@ export default function ReservationForm({ onCreated, initialReservation, availab
               onClick={() => setAttempt((current) => current + 1)}>Reintentar disponibilidad</button>}
 
             <div className="slot-group">
-              <div className="slot-options">
+              <div className={`slot-options${loadingAvailability ? ' is-loading-slots' : ''}`}>
                 {currentGroup.slots.map((item) => (
                   <label className="slot-choice" key={item.value}>
                     <input type="radio" name="time" value={item.value} checked={slot === item.value} required

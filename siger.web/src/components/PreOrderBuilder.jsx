@@ -118,7 +118,7 @@ export default function PreOrderBuilder({ reservationId, token, expiresAt, onCre
             onClick={() => setDrawerOpen(true)}>
             <span className="cart-mobile-left">
               <strong>Tu selección</strong>
-              <span className="cart-mobile-count">{totalUnits} {totalUnits === 1 ? 'unidad' : 'unidades'}</span>
+              <span key={totalUnits} className="cart-mobile-count count-pop">{totalUnits} {totalUnits === 1 ? 'unidad' : 'unidades'}</span>
             </span>
             <span className="cart-mobile-right">
               {totalUnits > 0 && <strong className="cart-mobile-total">{formatAmount(estimatedTotal)}</strong>}
@@ -136,7 +136,7 @@ export default function PreOrderBuilder({ reservationId, token, expiresAt, onCre
               <div className="selection-header">
                 <div className="selection-title-group">
                   <h4 id={titleId}>Tu selección</h4>
-                  <span className="selection-count" aria-live="polite">
+                  <span key={totalUnits} className="selection-count count-pop" aria-live="polite">
                     {totalUnits} {totalUnits === 1 ? 'unidad' : 'unidades'}
                   </span>
                 </div>
