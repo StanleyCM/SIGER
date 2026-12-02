@@ -1,8 +1,10 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -10,6 +12,7 @@ using SIGER.Application.DTOs.Orders;
 using SIGER.Application.DTOs.Payments;
 using SIGER.Application.DTOs.Reservations;
 using SIGER.Application.DTOs.Categories;
+using SIGER.Application.DTOs.Reports;
 using SIGER.Application.Interfaces.Repositories;
 using SIGER.Application.Interfaces.Services;
 using SIGER.Application.Services;
@@ -19,6 +22,7 @@ using SIGER.Infrastructure.DependencyInjection;
 using SIGER.Infrastructure.Persistence;
 using SIGER.Tests.Application;
 using SIGER.Tests.API;
+using Xunit.Abstractions;
 
 namespace SIGER.Tests.Infrastructure;
 
@@ -32,13 +36,14 @@ public sealed class LocalPostgresFactAttribute : FactAttribute
     }
 }
 
-public sealed class GuestPreOrderPostgresTests : IAsyncLifetime
+public sealed class GuestPreOrderPostgresTests(ITestOutputHelper output) : IAsyncLifetime
 {
     private string adminConnection = "";
     private string connection = "";
     private readonly string database = "siger_test_" + Guid.NewGuid().ToString("N");
     private ServiceProvider? provider;
     private readonly TestClock clock = new();
+    private readonly ReadCommandCounter readCommands = new();
     private bool created;
     private static string Root => FindRoot();
     private static string Script => File.ReadAllText(Path.Combine(Root, "scripts/database/003_guest_reservations_preorders.sql"));
@@ -46,6 +51,45 @@ public sealed class GuestPreOrderPostgresTests : IAsyncLifetime
     {
         public DateTimeOffset? Now { get; set; }
         public override DateTimeOffset GetUtcNow() => Now ?? DateTimeOffset.UtcNow;
+    }
+
+    private sealed class ReadCommandCounter : DbCommandInterceptor, IMaterializationInterceptor
+    {
+        private int commands;
+        private int entities;
+        private long readerTicks;
+        public int Count => Volatile.Read(ref commands);
+        public int Entities => Volatile.Read(ref entities);
+        public double ReaderMilliseconds => TimeSpan.FromTicks(Interlocked.Read(ref readerTicks)).TotalMilliseconds;
+        public void Reset()
+        {
+            Interlocked.Exchange(ref commands, 0);
+            Interlocked.Exchange(ref entities, 0);
+            Interlocked.Exchange(ref readerTicks, 0);
+        }
+
+        public object InitializedInstance(MaterializationInterceptionData materializationData, object entity)
+        {
+            Interlocked.Increment(ref entities);
+            return entity;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.TrimStart().StartsWith("SELECT ", StringComparison.OrdinalIgnoreCase))
+                Interlocked.Increment(ref commands);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
+            DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.TrimStart().StartsWith("SELECT ", StringComparison.OrdinalIgnoreCase))
+                Interlocked.Add(ref readerTicks, eventData.Duration.Ticks);
+            return base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
+        }
     }
     private static string FindRoot()
     {
@@ -74,6 +118,7 @@ public sealed class GuestPreOrderPostgresTests : IAsyncLifetime
             ["ConnectionStrings:SIGERDatabase"] = connection,
             ["Supabase:Url"] = "https://test.invalid", ["Supabase:ServiceRoleKey"] = "synthetic-test-only"
         }).Build());
+        services.AddDbContext<SIGERDbContext>(options => options.AddInterceptors(readCommands));
         services.AddScoped<IGuestReservationService, GuestReservationService>();
         services.AddScoped<IPreOrderService, PreOrderService>();
         services.AddScoped<IReservationService, ReservationService>();
@@ -102,6 +147,208 @@ public sealed class GuestPreOrderPostgresTests : IAsyncLifetime
         Assert.True(result.IsSuccess, result.Error); return result.Value!;
     }
     private static CreatePreOrderRequestDto Items => new() { Items = [new() { ProductId = 1, Quantity = 2, Notes = "PRIVATE-ITEM" }] };
+
+    [LocalPostgresFact]
+    public async Task Order_page_preserves_all_DTO_fields_and_bounds_SQL_and_materialization()
+    {
+        await Sql("""
+            INSERT INTO orden (id_usuario,id_cliente,id_mesa,fecha_hora,estado,notas,total)
+            SELECT 1,1,1,'2026-10-06 16:00Z','Servida','Fixture order',75
+            FROM generate_series(1, 80);
+            INSERT INTO detalle_orden (id_orden,id_producto,cantidad,precio_unitario,subtotal,notas)
+            SELECT id_orden, 1, 1, 15, 15, 'Fixture detail'
+            FROM orden CROSS JOIN generate_series(1,5) WHERE estado='Servida';
+            """);
+        async Task Load()
+        {
+            using var scope = Scope();
+            var service = scope.ServiceProvider.GetRequiredService<IOrderService>();
+            var page = await service.GetPagedAsync(1, 80, status: OrderStatus.Served);
+            Assert.True(page.IsSuccess, page.Error);
+            Assert.Equal(80, page.Value!.TotalCount);
+            Assert.Equal(Enumerable.Range(2, 80).Reverse().Select(id => (long)id), page.Value.Items.Select(o => o.Id));
+            var order = page.Value.Items.First();
+            Assert.Equal(1, order.TableNumber);
+            Assert.Equal(1, order.UserId);
+            Assert.Equal(1, order.ClientId);
+            Assert.Equal("Fixture order", order.Notes);
+            Assert.Equal(75m, order.Total);
+            Assert.Equal(5, order.Details.Count);
+            Assert.All(order.Details, item =>
+            {
+                Assert.Equal("Disponible", item.ProductName);
+                Assert.Equal("Fixture detail", item.Note);
+            });
+        }
+        await Load();
+        readCommands.Reset();
+        var start = GC.GetTotalAllocatedBytes(precise: true);
+        await Load();
+        output.WriteLine($"SELECT={readCommands.Count}; entity instances={readCommands.Entities}; allocated={GC.GetTotalAllocatedBytes(precise: true) - start} bytes");
+        Assert.Equal(2, readCommands.Count);
+        Assert.Equal(0, readCommands.Entities);
+    }
+
+    [LocalPostgresFact]
+    public async Task Dashboard_aggregates_the_full_operational_scope_in_bounded_queries_and_payload()
+    {
+        clock.Now = DateTimeOffset.Parse("2026-10-07T18:00Z");
+        await Sql("""
+            INSERT INTO mesa(numero,capacidad,estado)
+            SELECT i,4,CASE WHEN i%2=0 THEN 'Ocupada'::estado_mesa ELSE 'Disponible'::estado_mesa END
+            FROM generate_series(2,240) i;
+            INSERT INTO orden (id_usuario,id_mesa,tipo,estado,fecha_hora,total)
+            VALUES (1,1,'Mesa','Pendiente','2026-10-07 15:00Z',25);
+            INSERT INTO orden(id_usuario,tipo,estado,fecha_hora,total)
+            SELECT 1,'ParaLlevar','Pendiente','2026-10-07 15:30Z'::timestamptz + i * interval '1 minute',25
+            FROM generate_series(1,159) i;
+            INSERT INTO detalle_orden (id_orden,id_producto,cantidad,precio_unitario,subtotal)
+            SELECT id_orden, 1, 2, 12.50, 25 FROM orden WHERE estado='Pendiente';
+            INSERT INTO pago (id_orden,id_usuario,monto,metodo,estado,fecha_pago)
+            VALUES (1,1,25,'Efectivo','Completado','2026-10-07 16:00Z');
+            INSERT INTO reserva (id_usuario,id_mesa,fecha_hora,cantidad_personas,estado)
+            SELECT 1,2,'2025-01-01 04:00Z'::timestamptz+i*interval '1 hour',2,'Confirmada'
+            FROM generate_series(1,600) i;
+            INSERT INTO reserva (id_usuario,id_mesa,fecha_hora,cantidad_personas,estado)
+            SELECT 1,2,'2026-10-07 19:00Z'::timestamptz+i*interval '1 minute',2,'Pendiente'
+            FROM generate_series(1,15) i;
+            """);
+        using var factory = new ApiFactory
+        {
+            DisposablePostgresConnection = connection,
+            ConfigureBackend = services =>
+            {
+                services.AddSingleton<TimeProvider>(clock);
+                services.AddDbContext<SIGERDbContext>(options => options.AddInterceptors(readCommands));
+            }
+        };
+        using var admin = factory.Client();
+        admin.DefaultRequestHeaders.Authorization =
+            new("Bearer", factory.Token(subject: "00000000-0000-0000-0000-000000000001"));
+        var legacy = new[]
+        {
+            "/api/v1/tables?pageSize=200", "/api/v1/kitchen/orders", "/api/v1/orders?pageSize=1&eligibleForPayment=true",
+            "/api/v1/reservations?pageSize=1&status=Pending", "/api/v1/reservations?pageSize=1&status=Confirmed",
+            "/api/v1/reservations?pageSize=10&status=Pending&startDate=2026-10-07T16:00Z",
+            "/api/v1/reservations?pageSize=10&status=Confirmed&startDate=2026-10-07T16:00Z",
+            "/api/v1/reports/sales?startDate=2026-10-07T04:00Z&endDate=2026-10-08T04:00Z&limit=6",
+            "/api/v1/reports/sales?startDate=2026-10-01T04:00Z&endDate=2026-10-08T04:00Z&limit=6"
+        };
+
+        async Task<int> Bytes(string path)
+        {
+            using var response = await admin.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return (await response.Content.ReadAsByteArrayAsync()).Length;
+        }
+
+        const string dashboard = "/api/v1/reports/dashboard?periodDays=7";
+        await Task.WhenAll(legacy.Select(Bytes));
+        await Bytes(dashboard);
+        var previous = new (int Queries, int Bytes, double Http, double Reader)[5];
+        var current = new (int Queries, int Bytes, double Http, double Reader)[5];
+        for (var iteration = 0; iteration < previous.Length; iteration++)
+        {
+            readCommands.Reset();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var oldBytes = (await Task.WhenAll(legacy.Select(Bytes))).Sum();
+            previous[iteration] = (readCommands.Count, oldBytes, watch.Elapsed.TotalMilliseconds, readCommands.ReaderMilliseconds);
+            readCommands.Reset();
+            watch.Restart();
+            var newBytes = await Bytes(dashboard);
+            current[iteration] = (readCommands.Count, newBytes, watch.Elapsed.TotalMilliseconds, readCommands.ReaderMilliseconds);
+        }
+        static double Median(IEnumerable<double> values) => values.Order().ElementAt(2);
+        output.WriteLine($"Legacy HTTP={legacy.Length}, SELECT={previous[0].Queries}, bytes={previous[0].Bytes}, elapsed median={Median(previous.Select(x => x.Http)):F1} ms, summed reader median={Median(previous.Select(x => x.Reader)):F1} ms");
+        output.WriteLine($"Dashboard HTTP=1, SELECT={current[0].Queries}, bytes={current[0].Bytes}, elapsed median={Median(current.Select(x => x.Http)):F1} ms, summed reader median={Median(current.Select(x => x.Reader)):F1} ms");
+        // Nine data reads and one local-identity lookup.
+        Assert.All(current, result => Assert.Equal(10, result.Queries));
+        Assert.True(previous[0].Queries > 2 * current[0].Queries);
+        Assert.True(current[0].Bytes < previous[0].Bytes / 3);
+
+        using var response = await admin.GetAsync(dashboard);
+        var summary = await ReadHttp<DashboardSummaryDto>(response, HttpStatusCode.OK);
+        Assert.Equal(240, summary.Floor.Total);
+        Assert.Equal(119, summary.Floor.Available);
+        Assert.Equal(120, summary.Floor.Occupied);
+        Assert.Equal(160, summary.Kitchen.Pending);
+        Assert.Equal(3, summary.Kitchen.OldestOrders.Count);
+        Assert.Equal(2, summary.Kitchen.OldestOrders[0].ItemCount);
+        Assert.Equal(159, summary.PayableOrders);
+        Assert.Equal(600, summary.Reservations.Confirmed);
+        Assert.Equal(15, summary.Reservations.Today);
+        Assert.Equal(10, summary.Reservations.Upcoming.Count);
+        Assert.Equal(25m, summary.Today.TotalRevenue);
+        Assert.Equal(1, summary.Period.TotalOrders);
+
+        foreach (var path in legacy)
+        {
+            readCommands.Reset();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await Bytes(path);
+            output.WriteLine($"{path}: SELECT={readCommands.Count}, reader={readCommands.ReaderMilliseconds:F1} ms, HTTP={watch.Elapsed.TotalMilliseconds:F1} ms");
+        }
+
+        using var invalid = await admin.GetAsync("/api/v1/reports/dashboard?periodDays=21");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var anonymous = factory.Client();
+        using var unauthorized = await anonymous.GetAsync(dashboard);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+    }
+
+    [LocalPostgresFact]
+    public async Task Staff_filtered_lists_reach_old_payable_orders_and_upcoming_reservations_without_history()
+    {
+        await Sql("""
+            INSERT INTO orden (id_usuario,tipo,estado,fecha_hora,total)
+            SELECT 1,'ParaLlevar','Pagada','2026-10-04 16:00Z'::timestamptz + i * interval '1 minute',15
+            FROM generate_series(1, 650) AS i;
+            INSERT INTO orden (id_usuario,tipo,estado,fecha_hora,total)
+            SELECT 1,'ParaLlevar','Pendiente','2026-10-03 16:00Z'::timestamptz + i * interval '1 minute',15
+            FROM generate_series(1, 205) AS i;
+            INSERT INTO orden (id_usuario,id_mesa,tipo,estado,fecha_hora,total,cuenta_solicitada,notas) VALUES
+                (1,1,'Mesa','Servida','2020-10-01 16:00Z',25,true,'old payable'),
+                (1,1,'Mesa','Servida','2026-10-05 12:00Z',25,false,'not requested'),
+                (1,1,'Mesa','Lista','2026-10-05 12:00Z',25,true,'not served'),
+                (1,NULL,'ParaLlevar','Pendiente','2026-10-05 12:00Z',0,false,'empty total'),
+                (1,NULL,'ParaLlevar','Pendiente','2026-10-05 12:00Z',25,false,'payment exists');
+            INSERT INTO pago(id_orden,id_usuario,monto,metodo,estado)
+            SELECT id_orden,1,25,'Efectivo','Fallido' FROM orden WHERE notas='payment exists';
+            INSERT INTO reserva(id_usuario,id_mesa,fecha_hora,cantidad_personas,estado)
+            SELECT 1,1,'2025-01-01 16:00Z'::timestamptz + i * interval '1 hour',2,
+                CASE WHEN i % 2 = 0 THEN 'Pendiente'::estado_reserva ELSE 'Confirmada'::estado_reserva END
+            FROM generate_series(1, 620) AS i;
+            INSERT INTO reserva(id_usuario,id_mesa,fecha_hora,cantidad_personas,estado) VALUES
+                (1,1,'2026-10-07 15:59:59Z',2,'Pendiente'),
+                (1,1,'2026-10-07 16:00:00Z',2,'Pendiente'),
+                (1,1,'2026-10-07 17:00:00Z',2,'Confirmada');
+            """);
+        using var factory = new ApiFactory { DisposablePostgresConnection = connection };
+        using var admin = factory.Client();
+        admin.DefaultRequestHeaders.Authorization =
+            new("Bearer", factory.Token(subject: "00000000-0000-0000-0000-000000000001"));
+
+        var orderIds = new List<long>();
+        for (var page = 1; page <= 3; page++)
+        {
+            using var response = await admin.GetAsync($"/api/v1/orders?pageNumber={page}&pageSize=100&eligibleForPayment=true");
+            var result = await ReadHttp<JsonElement>(response, HttpStatusCode.OK);
+            Assert.Equal(206, result.GetProperty("totalCount").GetInt32());
+            orderIds.AddRange(result.GetProperty("items").EnumerateArray().Select(o => o.GetProperty("id").GetInt64()));
+        }
+        Assert.Equal(206, orderIds.Distinct().Count());
+        Assert.Equal(Convert.ToInt64(await Sql("SELECT id_orden FROM orden WHERE notas='old payable'")), orderIds[^1]);
+
+        using var original = await admin.GetAsync("/api/v1/reservations?status=Pending&pageSize=1");
+        Assert.Equal(312, (await ReadHttp<JsonElement>(original, HttpStatusCode.OK)).GetProperty("totalCount").GetInt32());
+        using var pending = await admin.GetAsync("/api/v1/reservations?status=Pending&startDate=2026-10-07T12:00:00-04:00&pageSize=15");
+        var upcoming = await ReadHttp<JsonElement>(pending, HttpStatusCode.OK);
+        Assert.Equal(1, upcoming.GetProperty("totalCount").GetInt32());
+        Assert.Equal(DateTimeOffset.Parse("2026-10-07T16:00Z"), Assert.Single(upcoming.GetProperty("items").EnumerateArray())
+            .GetProperty("reservationDateTime").GetDateTimeOffset());
+        using var confirmed = await admin.GetAsync("/api/v1/reservations?status=Confirmed&startDate=2026-10-07T16:00:00Z&pageSize=15");
+        Assert.Equal(1, (await ReadHttp<JsonElement>(confirmed, HttpStatusCode.OK)).GetProperty("totalCount").GetInt32());
+    }
 
     [LocalPostgresFact]
     public async Task Script_is_atomic_repeatable_and_preserves_legacy_data_indexes_and_RLS()
@@ -256,6 +503,33 @@ public sealed class GuestPreOrderPostgresTests : IAsyncLifetime
         using (var scope = Scope()) Assert.True((await scope.ServiceProvider.GetRequiredService<IGuestReservationService>().CreateAsync(Request(start.AddHours(6)))).IsFailure);
         await Sql("UPDATE mesa SET estado='FueraServicio' WHERE id_mesa=1");
         Assert.All(await Read(date.AddDays(1)), s => Assert.False(s.Available));
+    }
+
+    [LocalPostgresFact]
+    public async Task Availability_reads_all_slots_in_bulk_and_preserves_early_reception_and_interval_edges()
+    {
+        clock.Now = DateTimeOffset.Parse("2026-10-05T17:00:00Z");
+        await Sql("""
+            INSERT INTO mesa(numero,capacidad,estado) VALUES (2,6,'Ocupada'), (3,8,'FueraServicio'), (4,1,'Disponible');
+            INSERT INTO reserva(id_usuario,id_mesa,fecha_hora,cantidad_personas,estado,fecha_actualizacion) VALUES
+                (1,1,'2026-10-06 10:00-04',2,'Confirmada','2026-10-05 12:00-04'),
+                (1,1,'2026-10-06 11:30-04',2,'Pendiente','2026-10-05 12:00-04'),
+                (1,2,'2026-10-06 14:00-04',2,'Completada','2026-10-06 11:45-04'),
+                (1,1,'2026-10-06 18:00-04',2,'Cancelada','2026-10-05 12:00-04');
+            """);
+        using var scope = Scope();
+        var service = scope.ServiceProvider.GetRequiredService<IGuestReservationService>();
+        readCommands.Reset();
+        var result = await service.GetAvailabilityAsync(new() { Date = new DateOnly(2026, 10, 6), NumberOfPeople = 2 });
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(13, result.Value!.Count);
+        Assert.Equal(new[] { "12:00", "12:30", "13:00" }, result.Value.Where(slot => !slot.Available).Select(slot => slot.Time));
+        Assert.Equal(2, readCommands.Count);
+
+        await Sql("DELETE FROM reserva WHERE estado = 'Pendiente'");
+        var contiguous = await service.GetAvailabilityAsync(new() { Date = new DateOnly(2026, 10, 6), NumberOfPeople = 2 });
+        Assert.All(contiguous.Value!, slot => Assert.True(slot.Available));
     }
 
     [LocalPostgresFact]
@@ -487,18 +761,23 @@ public sealed class GuestPreOrderPostgresTests : IAsyncLifetime
 
         async Task CookAndPay(OrderDto order)
         {
+            using var queue = await kitchen.GetAsync("/api/v1/kitchen/orders");
+            Assert.Contains(await ReadHttp<OrderDto[]>(queue, HttpStatusCode.OK), candidate => candidate.Id == order.Id);
             var kitchenPath = $"/api/v1/kitchen/orders/{order.Id}";
             using var starting = await kitchen.PatchAsync(kitchenPath + "/in-preparation", null);
             Assert.Equal(OrderStatus.InPreparation, (await ReadHttp<OrderDto>(starting, HttpStatusCode.OK)).Status);
             using var ready = await kitchen.PatchAsync(kitchenPath + "/ready", null);
             var prepared = await ReadHttp<OrderDto>(ready, HttpStatusCode.OK);
             Assert.Equal(OrderStatus.Ready, prepared.Status);
+            Assert.Equal(OrderStatus.Ready, (await GetOrder(order.Id)).Status);
             using var serving = await waiter.PatchAsJsonAsync($"/api/v1/orders/{order.Id}/status",
                 new { status = "Served", version = prepared.Version });
             var served = await ReadHttp<OrderDto>(serving, HttpStatusCode.OK);
             using var asking = await waiter.PostAsJsonAsync($"/api/v1/orders/{order.Id}/request-account",
                 new { accountRequested = true, version = served.Version });
             Assert.True((await ReadHttp<OrderDto>(asking, HttpStatusCode.OK)).AccountRequested);
+            using var payable = await cashier.GetAsync($"/api/v1/orders?eligibleForPayment=true&orderId={order.Id}");
+            Assert.Equal(1, (await ReadHttp<JsonElement>(payable, HttpStatusCode.OK)).GetProperty("totalCount").GetInt32());
             using var forbidden = await waiter.PostAsJsonAsync("/api/v1/payments",
                 new { orderId = order.Id, amount = order.Total, method = "Cash" });
             Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
@@ -514,6 +793,8 @@ public sealed class GuestPreOrderPostgresTests : IAsyncLifetime
             Assert.Equal(order.Total, paid.Amount);
             Assert.Equal(reference, paid.Reference);
             Assert.Equal(OrderStatus.Paid, (await GetOrder(order.Id)).Status);
+            using var paidQueue = await cashier.GetAsync($"/api/v1/orders?eligibleForPayment=true&orderId={order.Id}");
+            Assert.Equal(0, (await ReadHttp<JsonElement>(paidQueue, HttpStatusCode.OK)).GetProperty("totalCount").GetInt32());
             Assert.Equal("Disponible", await Sql("SELECT estado::text FROM mesa WHERE id_mesa=1"));
         }
 

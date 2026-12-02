@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using SIGER.Desktop.DesignSystem;
 using SIGER.Desktop.Forms.Authentication;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Models;
 using SIGER.Desktop.Services;
 
@@ -10,6 +13,8 @@ internal static class Program
     private static void Main()
     {
         ApplicationConfiguration.Initialize();
+        System.Windows.Forms.Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        ThemeTypography.Initialize();
         Uri baseAddress;
         try
         {
@@ -39,10 +44,46 @@ internal static class Program
         var reservations = new ReservationApiService(api);
         var reports = new ReportApiService(api);
         var audits = new AuditApiService(api);
-        using var context = new DesktopContext(
-            auth, session, tables, products, orders, kitchen, payments,
-            users, categories, promotions, reservations, reports, audits);
-        System.Windows.Forms.Application.Run(context);
+        try
+        {
+            using var context = new DesktopContext(
+                auth, session, tables, products, orders, kitchen, payments,
+                users, categories, promotions, reservations, reports, audits);
+            System.Windows.Forms.Application.Run(context);
+        }
+        catch (Exception exception)
+        {
+            Environment.ExitCode = 1;
+            HandleUnexpectedUiException(exception);
+        }
+        finally
+        {
+            ProductImageLoader.ClearCache();
+            ThemeMotion.Shutdown();
+            ThemeTypography.Shutdown();
+        }
+    }
+
+    private static void HandleUnexpectedUiException(Exception exception)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIGER", "Desktop");
+            Directory.CreateDirectory(dir);
+            var logPath = Path.Combine(dir, "error.log");
+            var stack = new StackTrace(exception, false);
+            File.AppendAllText(logPath, $"[{DateTimeOffset.Now:O}] {exception.GetType().FullName}{Environment.NewLine}{stack}{Environment.NewLine}");
+        }
+        catch
+        {
+            // No bloquear el aviso si no se puede escribir el archivo de diagnóstico.
+        }
+
+        MessageBox.Show(
+            "SIGER se cerrará por un error inesperado. Si había una operación en curso, verifica su estado después de volver a iniciar sesión.",
+            "SIGER Desktop",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Error);
     }
 }
 

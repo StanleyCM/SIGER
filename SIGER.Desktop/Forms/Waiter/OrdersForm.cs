@@ -1,15 +1,20 @@
-using System.Globalization;
-using System.Net;
-using System.Windows.Forms.Automation;
+using System.Drawing.Drawing2D;
 using SIGER.Application.DTOs.Orders;
 using SIGER.Application.DTOs.Products;
 using SIGER.Application.DTOs.Tables;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Services;
 using SIGER.Domain.Enums;
 
 namespace SIGER.Desktop.Forms.Waiter;
 
+/// <summary>
+/// Gestión de Órdenes con experiencia POS de pantalla completa:
+/// - Órdenes activas: tabla de altura dinámica + ticket de detalle con acciones rápidas.
+/// - Nueva orden (POS): catálogo con scroll independiente + ticket de pedido anclado a la derecha.
+/// </summary>
 internal sealed class OrdersForm : UserControl
 {
     private const int DefaultPageSize = 20;
@@ -18,71 +23,105 @@ internal sealed class OrdersForm : UserControl
     private readonly ProductApiService products;
     private readonly OrderApiService orders;
 
-    // Feedback & progress
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
+    private readonly SigerTabBar modeTabs = new();
+    private readonly SigerBanner feedback = new();
 
-    // Section 1: New order builder
-    private readonly CheckBox takeAwayToggle = new() { Text = "Para llevar", AutoSize = true };
-    private readonly ComboBox newOrderTableCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
-    private readonly ComboBox newOrderProductCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 310 };
-    private readonly NumericUpDown newOrderQuantity = new() { Minimum = 1, Maximum = 100, Value = 1, Width = 75 };
-    private readonly TextBox newOrderItemNote = new() { MaxLength = 300, PlaceholderText = "Nota de línea (opcional)", Width = 220 };
-    private readonly Button addDraftButton = DesktopTheme.Button("Agregar al &borrador", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button removeDraftButton = DesktopTheme.Button("Quitar línea", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button clearDraftButton = DesktopTheme.Button("Vaciar borrador", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button reloadCatalogButton = DesktopTheme.Button("Recargar mesas/catálogo", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly DataGridView draftGrid = new();
-    private readonly TextBox newOrderNotes = new() { MaxLength = 300, PlaceholderText = "Notas generales de la orden (opcional)", Width = 340 };
-    private readonly Label draftTotalLabel = DesktopTheme.Label("Total estimado borrador: $0.00", DesktopTheme.Strong, DesktopTheme.Ink);
-    private readonly Button createOrderButton = DesktopTheme.Button("&Crear orden en servidor", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button verifyUncertainButton = DesktopTheme.Button("Consultar mesa y órdenes recientes", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+    private readonly Panel activeOrdersPane = new() { Dock = DockStyle.Fill, BackColor = ThemeColors.Canvas };
+    private readonly Panel newOrderPane = new() { Dock = DockStyle.Fill, BackColor = ThemeColors.Canvas, Visible = false };
 
-    // Section 2: Orders filter & list
-    private readonly ComboBox tableFilterCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
-    private readonly ComboBox statusFilterCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 175 };
-    private readonly NumericUpDown orderIdFilter = new() { Minimum = 0, Maximum = 9999999, Value = 0, Width = 95 };
-    private readonly CheckBox dateRangeToggle = new() { Text = "Por fecha", AutoSize = true };
-    private readonly DateTimePicker startDatePicker = new() { Format = DateTimePickerFormat.Short, Width = 115, Enabled = false };
-    private readonly DateTimePicker endDatePicker = new() { Format = DateTimePickerFormat.Short, Width = 115, Enabled = false };
-    private readonly Button searchOrdersButton = DesktopTheme.Button("&Buscar / Actualizar", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button clearFiltersButton = DesktopTheme.Button("Limpiar filtros", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button prevPageButton = DesktopTheme.Button("◀ Anterior", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button nextPageButton = DesktopTheme.Button("Siguiente ▶", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label pageStatusLabel = DesktopTheme.Label("Página 1 de 1", DesktopTheme.Small, DesktopTheme.Muted);
+    // --- Pestaña 1: Órdenes activas ---
+    private readonly SigerSelect tableFilterSelect = new() { AccessibleName = "Filtrar por mesa", Width = 176, Height = 38 };
+    private readonly SigerSelect statusFilterSelect = new() { AccessibleName = "Filtrar por estado", Width = 186, Height = 38 };
+    private readonly SigerButton refreshOrdersButton = new("&Actualizar", SigerButtonVariant.Secondary) { LeadingIcon = SigerIcon.Refresh, Height = 38, MinimumSize = new Size(118, 38) };
+    private readonly SigerButton goToNewOrderButton = new("Nueva orden", SigerButtonVariant.Primary) { LeadingIcon = SigerIcon.Plus, Height = 38, MinimumSize = new Size(138, 38) };
     private readonly DataGridView ordersGrid = new();
+    private readonly SigerSkeletonOverlay ordersGridSkeleton = new(SigerSkeletonLayout.TableGrid, rowCount: 6);
+    private readonly SigerButton prevPageButton = new("Anterior", SigerButtonVariant.Secondary) { ButtonSize = SigerButtonSize.Compact, MinimumSize = new Size(88, 32) };
+    private readonly SigerButton nextPageButton = new("Siguiente", SigerButtonVariant.Secondary) { ButtonSize = SigerButtonSize.Compact, MinimumSize = new Size(88, 32) };
+    private readonly Label pageStatusLabel = new() { Text = "Página 1 de 1", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true };
 
-    // Section 3: Selected order detail, item mutations & status actions
-    private readonly Label selectedOrderTitle = DesktopTheme.Label("Selecciona una orden o crea una nueva", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly Label selectedOrderMeta = DesktopTheme.Label("", DesktopTheme.Strong, DesktopTheme.Muted);
-    private readonly Label selectedOrderNotes = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Ink);
-    private readonly Label selectedOrderGuidance = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Muted);
-    private readonly Button reloadOrderButton = DesktopTheme.Button("&Recargar orden", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button markServedButton = DesktopTheme.Button("Marcar como &servida", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button requestAccountButton = DesktopTheme.Button("Solicitar &cuenta", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button cancelOrderButton = DesktopTheme.Button("Cancelar orden", DesktopTheme.Error, DesktopTheme.Paper, DesktopTheme.SidebarHover);
-    private readonly DataGridView detailsGrid = new();
+    private readonly Label detailTitleLabel = new() { Text = "Selecciona una orden", Font = ThemeTypography.SectionTitle, ForeColor = ThemeColors.Ink, AutoSize = true };
+    private readonly Label detailMetaLabel = new() { Text = "", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true };
+    private readonly Label detailTotalLabel = new() { Text = DesktopFormat.Money(0m), Font = ThemeTypography.KpiValue, ForeColor = ThemeColors.Ink, AutoSize = true };
+    private readonly DataGridView detailItemsGrid = new();
+    private readonly SigerButton markServedButton = new("Marcar servida", SigerButtonVariant.Positive) { LeadingIcon = SigerIcon.Check, Height = 36, MinimumSize = new Size(134, 36), Visible = false };
+    private readonly SigerButton requestAccountButton = new("Solicitar cuenta", SigerButtonVariant.Primary) { Height = 36, MinimumSize = new Size(138, 36), Visible = false };
+    private readonly SigerButton addProductToOrderButton = new("Agregar producto", SigerButtonVariant.Secondary) { LeadingIcon = SigerIcon.Plus, Height = 36, MinimumSize = new Size(152, 36), Visible = false };
+    private readonly SigerButton cancelOrderButton = new("Cancelar orden", SigerButtonVariant.Danger) { Height = 36, MinimumSize = new Size(128, 36), Visible = false };
 
-    // Add item to existing order
-    private readonly ComboBox addLineProductCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 290 };
-    private readonly NumericUpDown addLineQuantity = new() { Minimum = 1, Maximum = 100, Value = 1, Width = 75 };
-    private readonly TextBox addLineNote = new() { MaxLength = 300, PlaceholderText = "Nota de la nueva línea", Width = 210 };
-    private readonly Button addLineButton = DesktopTheme.Button("Agregar producto a orden", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
+    // --- Pestaña 2: Nueva orden (POS) ---
+    private readonly SigerTextBox productSearchInput = new()
+    {
+        AccessibleName = "Buscar producto",
+        PlaceholderText = "Buscar plato o bebida…",
+        LeadingIcon = SigerIcon.Search,
+        Height = 38,
+        MinimumSize = new Size(200, 38)
+    };
+    private readonly FlowLayoutPanel categoryBar = new()
+    {
+        Dock = DockStyle.Top,
+        AutoSize = true,
+        WrapContents = true,
+        BackColor = ThemeColors.Canvas,
+        Margin = new Padding(0, 0, 0, 8)
+    };
+    private readonly SigerScrollFlowPanel productCardsGrid = new()
+    {
+        MinCardWidth = 172,
+        MaxCardWidth = 232,
+        CardGap = 12
+    };
 
-    // Edit/delete existing line
-    private readonly Label selectedLineLabel = DesktopTheme.Label("Línea seleccionada: ninguna", DesktopTheme.Strong, DesktopTheme.Ink);
-    private readonly NumericUpDown editLineQuantity = new() { Minimum = 1, Maximum = 100, Value = 1, Width = 75 };
-    private readonly TextBox editLineNote = new() { MaxLength = 300, PlaceholderText = "Nota de la línea seleccionada", Width = 210 };
-    private readonly Button updateLineButton = DesktopTheme.Button("Actualizar línea", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button removeLineButton = DesktopTheme.Button("Eliminar línea", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+    private readonly SigerToggle takeAwayToggle = new("Para llevar", false) { Font = ThemeTypography.Strong };
+    private readonly SigerSelect newOrderTableSelect = new() { AccessibleName = "Mesa para la orden", Height = 38, PlaceholderText = "Selecciona una mesa" };
+    private readonly Label reservationContextLabel = new() { Text = "", Font = ThemeTypography.Small, ForeColor = ThemeColors.Terracotta, AutoSize = true, Visible = false };
+    private readonly SigerScrollPanel cartScrollHost = new()
+    {
+        Dock = DockStyle.Fill,
+        BackColor = ThemeColors.Surface,
+        Margin = new Padding(0, 6, 0, 6)
+    };
+    private readonly TableLayoutPanel cartListPanel = new()
+    {
+        Dock = DockStyle.Top,
+        ColumnCount = 1,
+        AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        BackColor = ThemeColors.Surface,
+        Margin = Padding.Empty
+    };
+    private readonly Label cartEmptyLabel = new()
+    {
+        Text = "Toca un producto de la izquierda para agregarlo al pedido.",
+        Font = ThemeTypography.Small,
+        ForeColor = ThemeColors.Muted,
+        AutoSize = true,
+        MaximumSize = new Size(300, 0),
+        Margin = new Padding(2, 14, 2, 14)
+    };
+    private readonly SigerTextBox newOrderNotes = new()
+    {
+        AccessibleName = "Notas de la orden",
+        MaxLength = 300,
+        PlaceholderText = "Notas para cocina (opcional)",
+        Height = 38,
+        MinimumSize = new Size(160, 38)
+    };
+    private readonly Label cartCountLabel = new() { Text = "0 artículos", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true };
+    private readonly Label cartTotalLabel = new() { Text = DesktopFormat.Money(0m), Font = ThemeTypography.KpiValue, ForeColor = ThemeColors.Ink, AutoSize = true };
+    private readonly SigerButton submitOrderButton = new("Enviar orden", SigerButtonVariant.Positive) { LeadingIcon = SigerIcon.Check, Height = 42, MinimumSize = new Size(124, 42) };
+    private readonly SigerButton clearCartButton = new("Vaciar", SigerButtonVariant.Secondary) { Height = 42, MinimumSize = new Size(72, 42) };
+    private readonly SigerButton verifyUncertainButton = new("Verificar órdenes recientes", SigerButtonVariant.Secondary) { Height = 36, Visible = false };
 
     private readonly List<DraftLine> draftItems = [];
+    private readonly Dictionary<long, (ProductDto Product, SigerCard Card, SigerAsyncImageBox Thumb)> tileVisuals = [];
     private IReadOnlyList<TableDto> allTables = [];
     private IReadOnlyList<TableDto> availableTables = [];
     private IReadOnlyList<ProductDto> availableProducts = [];
     private IReadOnlyList<OrderDto> currentOrders = [];
     private OrderDto? selectedOrder;
-    private OrderDetailDto? selectedDetail;
+    private string? activeCategoryFilter;
     private long? draftReservationId;
     private long? draftReservationTableId;
     private long? uncertainSubmissionTableId;
@@ -92,8 +131,11 @@ internal sealed class OrdersForm : UserControl
     private int totalOrdersCount;
     private bool initialized;
     private bool suppressOrdersSelection;
-    private bool suppressDetailsSelection;
+    private bool suppressFilterReload;
     private CancellationTokenSource? pendingOperation;
+    private CancellationTokenSource? imageLoadCts;
+    private bool searchPending;
+    private readonly System.Windows.Forms.Timer searchDebounceTimer = new() { Interval = 160 };
 
     internal OrdersForm(TableApiService tables, ProductApiService products, OrderApiService orders)
     {
@@ -101,31 +143,125 @@ internal sealed class OrdersForm : UserControl
         this.products = products;
         this.orders = orders;
 
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
         PopulateStatusFilter();
-        var root = DesktopTheme.Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Operación de órdenes en curso"));
-        root.Controls.Add(BuildNewOrderCard());
-        root.Controls.Add(BuildOrdersListCard());
-        root.Controls.Add(BuildOrderDetailCard());
+
+        modeTabs.SetTabs("Órdenes activas", "Nueva orden (POS)");
+        modeTabs.SelectedIndexChanged += (_, idx) =>
+        {
+            Form1.CancelOperationalRead(this);
+            activeOrdersPane.Visible = idx == 0;
+            newOrderPane.Visible = idx == 1;
+            if (idx == 1 && !initialized && pendingOperation is not null) ShowPosSkeletons();
+            ShimmerEngine.UpdateSurfaceVisibility();
+        };
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        root.Controls.Add(modeTabs, 0, 0);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 1);
+
+        BuildActiveOrdersPane();
+        BuildNewOrderPane();
+
+        var paneHost = new Panel { Dock = DockStyle.Fill, BackColor = ThemeColors.Canvas, Margin = Padding.Empty };
+        paneHost.Controls.Add(activeOrdersPane);
+        paneHost.Controls.Add(newOrderPane);
+        root.Controls.Add(paneHost, 0, 2);
         Controls.Add(root);
 
-        WireEvents();
-        RefreshDraftView();
-        UpdateSelectedOrderView();
+        // Eventos pestaña 1
+        refreshOrdersButton.Click += async (_, _) => await LoadWorkspaceAsync(null, GetSelectedTableFilterId(), selectedOrder?.Id);
+        goToNewOrderButton.Click += (_, _) => modeTabs.SelectedIndex = 1;
+        tableFilterSelect.SelectedIndexChanged += async (_, _) => { if (initialized && !suppressFilterReload) await LoadOrdersPageOnlyAsync(1, null); };
+        statusFilterSelect.SelectedIndexChanged += async (_, _) => { if (initialized && !suppressFilterReload) await LoadOrdersPageOnlyAsync(1, null); };
+        prevPageButton.Click += async (_, _) => { if (currentPage > 1) await LoadOrdersPageOnlyAsync(currentPage - 1, null); };
+        nextPageButton.Click += async (_, _) => { if (currentPage < totalPages) await LoadOrdersPageOnlyAsync(currentPage + 1, null); };
+
+        ordersGrid.SelectionChanged += (_, _) =>
+        {
+            if (suppressOrdersSelection) return;
+            selectedOrder = ordersGrid.CurrentRow?.Tag as OrderDto;
+            UpdateSelectedOrderPanel();
+        };
+
+        markServedButton.Click += async (_, _) => await RunOrderActionAsync(o => orders.ChangeStatusAsync(o.Id, OrderStatus.Served, o.Version, CancellationToken.None), "Orden marcada como servida.");
+        requestAccountButton.Click += async (_, _) => await RunOrderActionAsync(o => orders.RequestAccountAsync(o.Id, o.Version, true, CancellationToken.None), "Cuenta solicitada para caja.");
+        cancelOrderButton.Click += async (_, _) => await CancelSelectedOrderAsync();
+        addProductToOrderButton.Click += async (_, _) => await ShowAddProductDialogAsync();
+
+        // Eventos pestaña 2 (POS)
+        searchDebounceTimer.Tick += (_, _) =>
+        {
+            searchDebounceTimer.Stop();
+            if (!Visible || IsDisposed) return;
+            searchPending = false;
+            if (initialized) RenderProductCards();
+        };
+        productSearchInput.TextChanged += (_, _) =>
+        {
+            searchPending = true;
+            searchDebounceTimer.Stop();
+            if (Visible) searchDebounceTimer.Start();
+        };
+        takeAwayToggle.CheckedChanged += (_, _) =>
+        {
+            if (takeAwayToggle.Checked) ClearReservationContext();
+            newOrderTableSelect.Enabled = !takeAwayToggle.Checked && !draftReservationId.HasValue && pendingOperation is null;
+        };
+        clearCartButton.Click += (_, _) =>
+        {
+            var affected = draftItems.Select(d => d.Product.Id).ToArray();
+            draftItems.Clear();
+            newOrderNotes.Clear();
+            RenderCart();
+            foreach (var id in affected) RefreshTileBadge(id);
+        };
+        submitOrderButton.Click += async (_, _) => await SubmitNewOrderAsync();
+        verifyUncertainButton.Click += async (_, _) => await VerifyUncertainSubmissionAsync();
+
+        RenderCart();
+        UpdateSelectedOrderPanel();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible)
+            searchDebounceTimer?.Stop();
+        else if (searchPending)
+            searchDebounceTimer.Start();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            searchDebounceTimer.Stop();
+            searchDebounceTimer.Dispose();
+            imageLoadCts?.Cancel();
+            imageLoadCts?.Dispose();
+            imageLoadCts = null;
             pendingOperation?.Cancel();
             pendingOperation?.Dispose();
         }
@@ -135,20 +271,52 @@ internal sealed class OrdersForm : UserControl
     internal async Task EnsureLoadedAsync()
     {
         if (!initialized)
-            await LoadWorkspaceAsync(preferredAvailableTableId: null, filterTableId: null, selectOrderId: null);
-        else
-            await LoadOrdersPageAsync(currentPage, selectedOrder?.Id);
+            await LoadWorkspaceAsync(null, null, null);
+        else if (modeTabs.SelectedIndex == 0)
+            await LoadOrdersPageOnlyAsync(currentPage, selectedOrder?.Id);
+    }
+
+    internal async Task SynchronizeAsync(CancellationToken token)
+    {
+        if (pendingOperation is not null) return;
+        if (!initialized)
+        {
+            await LoadWorkspaceAsync(null, GetSelectedTableFilterId(), selectedOrder?.Id, token);
+            return;
+        }
+
+        if (modeTabs.SelectedIndex == 0)
+        {
+            await LoadOrdersPageCoreAsync(currentPage, selectedOrder?.Id, token, forceRender: false);
+            return;
+        }
+
+        var tablesTask = LoadDraftTablesAsync(token);
+        var productsTask = products.GetAvailableAsync(null, token);
+        await Task.WhenAll(tablesTask, productsTask);
+        if (token.IsCancellationRequested || IsDisposed || modeTabs.SelectedIndex != 1) return;
+        var nextTables = tablesTask.Result.OrderBy(t => t.Number).ToArray();
+        if (!TableApiService.SameTables(availableTables, nextTables))
+        {
+            var selected = (newOrderTableSelect.SelectedItem as TableItem)?.Table;
+            availableTables = nextTables;
+            BindDraftTables(selected?.Id, selected);
+        }
+
+        var nextProducts = productsTask.Result.OrderBy(p => p.CategoryName).ThenBy(p => p.Name).ToArray();
+        if (availableProducts.Select(p => (p.Id, p.Version, p.Price, p.Name, p.CategoryName, p.ImageUrl))
+            .SequenceEqual(nextProducts.Select(p => (p.Id, p.Version, p.Price, p.Name, p.CategoryName, p.ImageUrl)))) return;
+        availableProducts = nextProducts;
+        BuildCategoryButtons();
+        RenderProductCards(resetScroll: false);
     }
 
     internal async Task PrepareNewOrderForTableAsync(TableDto table)
     {
-        draftReservationId = null;
-        draftReservationTableId = null;
+        ClearReservationContext();
         takeAwayToggle.Checked = false;
-        await LoadWorkspaceAsync(preferredAvailableTableId: table.Id, filterTableId: table.Id, selectOrderId: null);
-        RefreshDraftView();
-        ShowFeedback($"Mesa #{table.Number:00} seleccionada para nueva orden. Agrega productos al borrador y envíala al servidor.", isError: false);
-        newOrderProductCombo.Focus();
+        modeTabs.SelectedIndex = 1;
+        await LoadWorkspaceAsync(table.Id, null, null);
     }
 
     internal async Task PrepareNewOrderForReservationAsync(long reservationId, long tableId, int? tableNumber)
@@ -156,100 +324,82 @@ internal sealed class OrdersForm : UserControl
         draftReservationId = reservationId;
         draftReservationTableId = tableId;
         takeAwayToggle.Checked = false;
-        await LoadWorkspaceAsync(preferredAvailableTableId: tableId, filterTableId: tableId, selectOrderId: null);
-        RefreshDraftView();
-        var tableText = tableNumber.HasValue ? $"Mesa #{tableNumber.Value:00}" : $"Mesa #{tableId}";
-        if (IsDisposed) return;
-        if (newOrderTableCombo.SelectedItem is TableComboItem { Table.Id: var selectedId } && selectedId == tableId)
-            ShowFeedback($"Reservación #{reservationId} recibida en {tableText}. Agrega productos al borrador para abrir su orden operativa.", isError: false);
-        newOrderProductCombo.Focus();
-    }
-
-    internal async Task OpenOrderAsync(long orderId, long? tableId = null)
-    {
-        if (orderId <= 0) return;
-        orderIdFilter.Value = Math.Clamp(orderId, (long)orderIdFilter.Minimum, (long)orderIdFilter.Maximum);
-        await LoadWorkspaceAsync(preferredAvailableTableId: null, filterTableId: tableId, selectOrderId: orderId);
-        if (!IsDisposed && selectedOrder?.Id == orderId)
-            ShowFeedback($"Mostrando Orden #{orderId}.", isError: false);
+        reservationContextLabel.Text = tableNumber.HasValue
+            ? $"Reserva #{reservationId}  ·  Mesa {tableNumber.Value:00}"
+            : $"Reserva #{reservationId}";
+        reservationContextLabel.Visible = true;
+        modeTabs.SelectedIndex = 1;
+        await LoadWorkspaceAsync(tableId, null, null);
     }
 
     internal async Task FilterByTableAsync(TableDto table)
     {
-        await LoadWorkspaceAsync(preferredAvailableTableId: null, filterTableId: table.Id, selectOrderId: null);
-        ShowFeedback($"Mostrando las órdenes registradas de la Mesa #{table.Number:00}.", isError: false);
+        modeTabs.SelectedIndex = 0;
+        await LoadWorkspaceAsync(null, table.Id, null);
     }
 
-    private void WireEvents()
+    internal async Task OpenOrderAsync(long orderId, long? tableId)
     {
-        reloadCatalogButton.Click += async (_, _) =>
-            await LoadCatalogAndTablesAsync((newOrderTableCombo.SelectedItem as TableComboItem)?.Table.Id, (tableFilterCombo.SelectedItem as TableFilterItem)?.TableId);
-        addDraftButton.Click += (_, _) => AddDraftItem();
-        removeDraftButton.Click += (_, _) => RemoveSelectedDraftItem();
-        clearDraftButton.Click += (_, _) => ClearDraft();
-        takeAwayToggle.CheckedChanged += (_, _) => UpdateDraftActionStates();
-        newOrderTableCombo.SelectedIndexChanged += (_, _) => UpdateDraftActionStates();
-        createOrderButton.Click += async (_, _) => await CreateOrderOnServerAsync();
-        verifyUncertainButton.Click += async (_, _) => await VerifyUncertainOrderAsync();
-
-        dateRangeToggle.CheckedChanged += (_, _) =>
-        {
-            startDatePicker.Enabled = endDatePicker.Enabled = dateRangeToggle.Checked && pendingOperation is null;
-        };
-        searchOrdersButton.Click += async (_, _) => await LoadOrdersPageAsync(1, selectedOrder?.Id);
-        clearFiltersButton.Click += async (_, _) => await ClearFiltersAsync();
-        prevPageButton.Click += async (_, _) =>
-        {
-            if (currentPage > 1) await LoadOrdersPageAsync(currentPage - 1, null);
-        };
-        nextPageButton.Click += async (_, _) =>
-        {
-            if (currentPage < totalPages) await LoadOrdersPageAsync(currentPage + 1, null);
-        };
-
-        ordersGrid.SelectionChanged += (_, _) =>
-        {
-            if (suppressOrdersSelection) return;
-            selectedOrder = ordersGrid.CurrentRow?.Tag as OrderDto;
-            selectedDetail = null;
-            UpdateSelectedOrderView();
-        };
-
-        detailsGrid.SelectionChanged += (_, _) =>
-        {
-            if (suppressDetailsSelection) return;
-            selectedDetail = detailsGrid.CurrentRow?.Tag as OrderDetailDto;
-            SyncSelectedDetailEditor();
-        };
-
-        reloadOrderButton.Click += async (_, _) => await ReloadSelectedOrderAsync();
-        markServedButton.Click += async (_, _) => await ChangeSelectedOrderStatusAsync(OrderStatus.Served);
-        requestAccountButton.Click += async (_, _) => await RequestSelectedOrderAccountAsync();
-        cancelOrderButton.Click += async (_, _) => await ConfirmAndCancelSelectedOrderAsync();
-        addLineButton.Click += async (_, _) => await AddLineToSelectedOrderAsync();
-        updateLineButton.Click += async (_, _) => await UpdateSelectedLineAsync();
-        removeLineButton.Click += async (_, _) => await RemoveSelectedLineAsync();
+        modeTabs.SelectedIndex = 0;
+        await LoadWorkspaceAsync(null, tableId, orderId);
     }
 
-    private async Task LoadWorkspaceAsync(long? preferredAvailableTableId, long? filterTableId, long? selectOrderId)
+    private void ClearReservationContext()
+    {
+        draftReservationId = null;
+        draftReservationTableId = null;
+        reservationContextLabel.Visible = false;
+    }
+
+    private async Task LoadWorkspaceAsync(long? preferredTableId, long? filterTableId, long? selectOrderId,
+        CancellationToken cancellationToken = default)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        if (!cancellationToken.CanBeCanceled) Form1.CancelOperationalRead(this);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!initialized)
+        {
+            if (ordersGrid.Parent is { } host)
+                SigerSkeletonOverlay.ToggleOverlay(host, ordersGrid, ordersGridSkeleton, true);
+            if (modeTabs.SelectedIndex == 1) ShowPosSkeletons();
+        }
 
         try
         {
-            await LoadCatalogAndTablesCoreAsync(preferredAvailableTableId, filterTableId, cts.Token);
+            var allTablesTask = tables.GetAllAsync(cts.Token);
+            var availableTablesTask = LoadDraftTablesAsync(cts.Token);
+            var availableProductsTask = products.GetAvailableAsync(null, cts.Token);
+            await Task.WhenAll(allTablesTask, availableTablesTask, availableProductsTask);
+            if (cts.IsCancellationRequested || IsDisposed) return;
+
+            allTables = allTablesTask.Result;
+            availableTables = availableTablesTask.Result.OrderBy(t => t.Number).ToArray();
+            availableProducts = availableProductsTask.Result.OrderBy(p => p.CategoryName).ThenBy(p => p.Name).ToArray();
+
+            BindTableSelects(preferredTableId, filterTableId);
+            BuildCategoryButtons();
+            RenderProductCards();
+
             await LoadOrdersPageCoreAsync(1, selectOrderId, cts.Token);
+            if (cts.IsCancellationRequested || IsDisposed) return;
             initialized = true;
+            if (ordersGrid.Parent is { } h)
+                SigerSkeletonOverlay.ToggleOverlay(h, ordersGrid, ordersGridSkeleton, false);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && !initialized) HideInitialSkeletons();
+        }
+        catch (ApiException error) when (!cancellationToken.CanBeCanceled)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (!initialized) HideInitialSkeletons();
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -258,24 +408,62 @@ internal sealed class OrdersForm : UserControl
         }
     }
 
-    private async Task LoadCatalogAndTablesAsync(long? preferredAvailableTableId, long? filterTableId)
+    private void ShowPosSkeletons()
+    {
+        if (IsDisposed || productCardsGrid.CardControls.Count > 0) return;
+        var cardW = productCardsGrid.ComputeCardWidth();
+        var cardH = ThemeMetrics.Scale(204, DeviceDpi);
+        productCardsGrid.BeginUpdate();
+        try
+        {
+            for (var i = 0; i < 8; i++)
+                productCardsGrid.CardControls.Add(new ProductSkeletonCard(cardW, cardH, SigerCardSkeletonVariant.PosTile));
+        }
+        finally
+        {
+            productCardsGrid.EndUpdate(resetScroll: true);
+        }
+    }
+
+    private void HideInitialSkeletons()
+    {
+        if (ordersGrid.Parent is { } h)
+            SigerSkeletonOverlay.ToggleOverlay(h, ordersGrid, ordersGridSkeleton, false);
+        productCardsGrid.BeginUpdate();
+        try
+        {
+            RemovePosSkeletons();
+        }
+        finally
+        {
+            productCardsGrid.EndUpdate(resetScroll: false);
+        }
+    }
+
+    private void RemovePosSkeletons()
+    {
+        foreach (var skeleton in productCardsGrid.CardControls.OfType<ProductSkeletonCard>().ToArray())
+            skeleton.Dispose();
+    }
+
+    private async Task LoadOrdersPageOnlyAsync(int pageNumber, long? selectOrderId)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        Form1.CancelOperationalRead(this);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
 
         try
         {
-            await LoadCatalogAndTablesCoreAsync(preferredAvailableTableId, filterTableId, cts.Token);
-            ShowFeedback("Mesas y catálogo de productos actualizados.", isError: false);
+            await LoadOrdersPageCoreAsync(pageNumber, selectOrderId, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (ApiException error)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
         }
         finally
         {
@@ -284,22 +472,21 @@ internal sealed class OrdersForm : UserControl
         }
     }
 
-    private async Task LoadCatalogAndTablesCoreAsync(long? preferredAvailableTableId, long? filterTableId, CancellationToken token)
+    private async Task LoadOrdersPageCoreAsync(int pageNumber, long? selectOrderId, CancellationToken token, bool forceRender = true)
     {
-        var allTablesTask = tables.GetPagedAsync(1, 200, token);
-        var availableTablesTask = LoadDraftTablesAsync(token);
-        var availableProductsTask = products.GetAvailableAsync(null, token);
-        await Task.WhenAll(allTablesTask, availableTablesTask, availableProductsTask);
-
+        var tableId = GetSelectedTableFilterId();
+        var status = (statusFilterSelect.SelectedItem as StatusFilterItem)?.Status;
+        var page = await orders.GetPagedAsync(new OrderQueryFilter(pageNumber, DefaultPageSize, tableId, status), token);
         if (token.IsCancellationRequested || IsDisposed) return;
+        if (!forceRender && (modeTabs.SelectedIndex != 0 ||
+            page.TotalCount == totalOrdersCount && OrderApiService.SameOrders(currentOrders, page.Items))) return;
 
-        allTables = allTablesTask.Result.Items.OrderBy(t => t.Number).ToArray();
-        availableTables = availableTablesTask.Result.OrderBy(t => t.Number).ToArray();
-        availableProducts = availableProductsTask.Result.OrderBy(p => p.CategoryName).ThenBy(p => p.Name).ToArray();
+        currentOrders = page.Items.ToArray();
+        currentPage = page.PageNumber;
+        totalPages = Math.Max(1, page.TotalPages);
+        totalOrdersCount = page.TotalCount;
 
-        BindAvailableTables(preferredAvailableTableId);
-        BindTableFilter(filterTableId);
-        BindProductCombos();
+        BindOrdersGrid(selectOrderId);
     }
 
     private async Task<IReadOnlyCollection<TableDto>> LoadDraftTablesAsync(CancellationToken token)
@@ -308,238 +495,91 @@ internal sealed class OrdersForm : UserControl
             return await tables.GetAvailableAsync(token);
 
         var table = await tables.GetByIdAsync(receivedTableId, token);
-        return table.Status is TableStatus.Available or TableStatus.Reserved ? [table] : [];
+        return [table];
     }
 
-    private async Task LoadOrdersPageAsync(int pageNumber, long? preferredOrderId)
+    private async Task SubmitNewOrderAsync()
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            await LoadOrdersPageCoreAsync(pageNumber, preferredOrderId, cts.Token);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private async Task LoadOrdersPageCoreAsync(int pageNumber, long? preferredOrderId, CancellationToken token)
-    {
-        var filter = BuildCurrentFilter(pageNumber);
-        var page = await orders.GetPagedAsync(filter, token);
-        if (token.IsCancellationRequested || IsDisposed) return;
-
-        currentOrders = page.Items.ToArray();
-        currentPage = page.PageNumber;
-        totalPages = Math.Max(1, page.TotalPages);
-        totalOrdersCount = page.TotalCount;
-
-        var targetOrderId = preferredOrderId
-            ?? currentOrders.FirstOrDefault(o => OrderApiService.IsActiveOrder(o.Status))?.Id
-            ?? currentOrders.FirstOrDefault()?.Id;
-
-        BindOrdersGrid(targetOrderId);
-    }
-
-    private OrderQueryFilter BuildCurrentFilter(int pageNumber)
-    {
-        var tableId = (tableFilterCombo.SelectedItem as TableFilterItem)?.TableId;
-        var status = (statusFilterCombo.SelectedItem as StatusFilterItem)?.Status;
-        var orderIdValue = (long)orderIdFilter.Value;
-        long? orderId = orderIdValue > 0 ? orderIdValue : null;
-
-        DateTimeOffset? startDate = null;
-        DateTimeOffset? endDate = null;
-        if (dateRangeToggle.Checked)
-        {
-            var localStart = startDatePicker.Value.Date;
-            var localEnd = endDatePicker.Value.Date.AddDays(1).AddTicks(-1);
-            startDate = new DateTimeOffset(localStart, TimeZoneInfo.Local.GetUtcOffset(localStart));
-            endDate = new DateTimeOffset(localEnd, TimeZoneInfo.Local.GetUtcOffset(localEnd));
-        }
-
-        return new OrderQueryFilter(
-            PageNumber: pageNumber,
-            PageSize: DefaultPageSize,
-            TableId: tableId,
-            Status: status,
-            OrderId: orderId,
-            StartDate: startDate,
-            EndDate: endDate);
-    }
-
-    private async Task ClearFiltersAsync()
-    {
-        ResetFilters();
-        await LoadOrdersPageAsync(1, null);
-    }
-
-    private void ResetFilters()
-    {
-        if (tableFilterCombo.Items.Count > 0) tableFilterCombo.SelectedIndex = 0;
-        if (statusFilterCombo.Items.Count > 0) statusFilterCombo.SelectedIndex = 0;
-        orderIdFilter.Value = 0;
-        dateRangeToggle.Checked = false;
-    }
-
-    private void AddDraftItem()
-    {
-        if (newOrderProductCombo.SelectedItem is not ProductComboItem { Product: var product })
-        {
-            ShowFeedback("Selecciona un producto disponible para agregar al borrador.", isError: true);
-            return;
-        }
-
-        var quantity = (int)newOrderQuantity.Value;
-        var note = string.IsNullOrWhiteSpace(newOrderItemNote.Text) ? null : newOrderItemNote.Text.Trim();
-        var existing = draftItems.FirstOrDefault(item => item.ProductId == product.Id && string.Equals(item.Note, note, StringComparison.Ordinal));
-        if (existing is not null)
-        {
-            existing.Quantity = Math.Min(100, existing.Quantity + quantity);
-        }
-        else
-        {
-            draftItems.Add(new DraftLine
-            {
-                ProductId = product.Id,
-                ProductName = product.Name,
-                UnitPrice = product.Price,
-                Quantity = quantity,
-                Note = note
-            });
-        }
-
-        newOrderQuantity.Value = 1;
-        newOrderItemNote.Clear();
-        uncertainSubmissionTableId = null;
-        RefreshDraftView();
-        ShowFeedback($"Agregado al borrador: {product.Name} (x{quantity}).", isError: false);
-    }
-
-    private void RemoveSelectedDraftItem()
-    {
-        if (draftGrid.CurrentRow?.Tag is not DraftLine line) return;
-        draftItems.Remove(line);
-        uncertainSubmissionTableId = null;
-        RefreshDraftView();
-    }
-
-    private void ClearDraft()
-    {
-        draftItems.Clear();
-        newOrderNotes.Clear();
-        draftReservationId = null;
-        draftReservationTableId = null;
-        uncertainSubmissionTableId = null;
-        uncertainTakeAwaySubmission = false;
-        RefreshDraftView();
-    }
-
-    private async Task CreateOrderOnServerAsync()
-    {
-        if (pendingOperation is not null || uncertainTakeAwaySubmission) return;
-        var takeAway = takeAwayToggle.Checked;
-        var table = takeAway ? null : (newOrderTableCombo.SelectedItem as TableComboItem)?.Table;
-        if (!takeAway && table is null)
-        {
-            ShowFeedback("Selecciona una mesa disponible antes de crear la orden.", isError: true);
-            newOrderTableCombo.Focus();
-            return;
-        }
         if (draftItems.Count == 0)
         {
-            ShowFeedback("Agrega al menos un producto al borrador antes de enviar la orden.", isError: true);
-            newOrderProductCombo.Focus();
-            return;
-        }
-        if (table is not null && uncertainSubmissionTableId == table.Id)
-        {
-            ShowFeedback("El envío anterior para esta mesa quedó incierto. Usa «Consultar mesa y órdenes recientes» antes de volver a enviar.", isError: true);
-            verifyUncertainButton.Focus();
+            feedback.ShowMessage("Agrega al menos un producto antes de enviar la orden.", SigerBannerTone.Warning);
             return;
         }
 
+        var isTakeAway = takeAwayToggle.Checked;
+        long? tableId = null;
+        if (!isTakeAway)
+        {
+            if (newOrderTableSelect.SelectedItem is not TableItem selectedTable)
+            {
+                feedback.ShowMessage("Selecciona una mesa disponible o activa «Para llevar».", SigerBannerTone.Warning);
+                return;
+            }
+            tableId = selectedTable.Table.Id;
+            if (!availableTables.Any(table => table.Id == tableId))
+            {
+                feedback.ShowMessage("La mesa seleccionada ya no está disponible. Elige otra mesa para enviar la orden.", SigerBannerTone.Warning);
+                return;
+            }
+        }
+
+        if ((isTakeAway && uncertainTakeAwaySubmission) || (!isTakeAway && uncertainSubmissionTableId == tableId))
+        {
+            feedback.ShowMessage("El envío anterior quedó incierto. Pulsa «Verificar órdenes recientes» antes de reintentar.", SigerBannerTone.Warning);
+            return;
+        }
+
+        Form1.CancelOperationalRead(this);
         using var cts = new CancellationTokenSource();
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
-        OrderDto? confirmedOrder = null;
+        feedback.Clear();
 
         try
         {
-            var items = draftItems.Select(line => new CreateOrderDetailRequestDto
+            var items = draftItems.Select(d => new CreateOrderDetailRequestDto
             {
-                ProductId = line.ProductId,
-                Quantity = line.Quantity,
-                Note = line.Note
-            }).ToArray();
+                ProductId = d.Product.Id,
+                Quantity = d.Quantity,
+                Note = string.IsNullOrWhiteSpace(d.Note) ? null : d.Note.Trim()
+            }).ToList();
+            var notesText = string.IsNullOrWhiteSpace(newOrderNotes.Text) ? null : newOrderNotes.Text.Trim();
 
-            var created = table is null
-                ? await orders.CreateTakeAwayOrderAsync(items, newOrderNotes.Text, cts.Token)
-                : await orders.CreateTableOrderAsync(table.Id, items, newOrderNotes.Text, draftReservationId, cts.Token);
-            confirmedOrder = created;
+            var created = isTakeAway
+                ? await orders.CreateTakeAwayOrderAsync(items, notesText, cts.Token)
+                : await orders.CreateTableOrderAsync(tableId!.Value, items, notesText, draftReservationId, cts.Token);
+
             if (cts.IsCancellationRequested || IsDisposed) return;
 
+            var affectedIds = draftItems.Select(d => d.Product.Id).ToArray();
             draftItems.Clear();
             newOrderNotes.Clear();
-            draftReservationId = null;
-            draftReservationTableId = null;
+            ClearReservationContext();
             uncertainSubmissionTableId = null;
-            RefreshDraftView();
+            uncertainTakeAwaySubmission = false;
+            verifyUncertainButton.Visible = false;
+            RenderCart();
+            foreach (var id in affectedIds) RefreshTileBadge(id);
 
-            if (table is null)
-                ResetFilters();
-            else
-                await LoadCatalogAndTablesCoreAsync(null, table.Id, cts.Token);
+            modeTabs.SelectedIndex = 0;
             await LoadOrdersPageCoreAsync(1, created.Id, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            ReplaceSelectedOrder(created);
-
-            var destination = table is null ? "para llevar" : $"en Mesa #{created.TableNumber ?? table.Number:00}";
-            ShowFeedback(
-                $"Orden #{created.Id} creada {destination}. Total del servidor: {created.Total:C2}.",
-                isError: false);
+            feedback.ShowMessage($"Orden #{created.Id} enviada a cocina.", SigerBannerTone.Success);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (ApiException error)
         {
             if (cts.IsCancellationRequested || IsDisposed) return;
-            if (confirmedOrder is not null)
+            if (error.StatusCode is null)
             {
-                ShowFeedback($"Orden #{confirmedOrder.Id} creada. No se pudo actualizar la vista: {error.Message}", isError: true);
-                return;
-            }
-            if (error.StatusCode is null || (int)error.StatusCode.Value >= 500)
-            {
-                // Transport or timeout error after sending POST /orders: keep draft and require consulting before retry.
-                uncertainSubmissionTableId = table?.Id;
-                uncertainTakeAwaySubmission = takeAway;
-                ShowFeedback(
-                    $"{error.Message} No se confirmó si la orden se guardó. Conservamos el borrador. Pulsa «{UncertainOrderAction}» para comprobarlo.",
-                    isError: true);
+                uncertainTakeAwaySubmission = isTakeAway;
+                uncertainSubmissionTableId = tableId;
+                verifyUncertainButton.Visible = true;
+                feedback.ShowMessage("No se recibió confirmación del servidor. Verifica las órdenes recientes antes de reenviar.", SigerBannerTone.Warning);
             }
             else
             {
-                if (error.StatusCode == HttpStatusCode.Conflict)
-                {
-                    try { await LoadCatalogAndTablesCoreAsync(null, (tableFilterCombo.SelectedItem as TableFilterItem)?.TableId, cts.Token); }
-                    catch (ApiException) { /* Best-effort refresh on conflict */ }
-                    catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
-                }
-                ShowFeedback(error.Message, isError: true);
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
             }
         }
         finally
@@ -549,652 +589,490 @@ internal sealed class OrdersForm : UserControl
         }
     }
 
-    private async Task VerifyUncertainOrderAsync()
+    private async Task VerifyUncertainSubmissionAsync()
     {
-        if (pendingOperation is not null) return;
-        var tableId = uncertainSubmissionTableId ?? (newOrderTableCombo.SelectedItem as TableComboItem)?.Table.Id;
-        if (!uncertainTakeAwaySubmission && !tableId.HasValue) return;
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            if (uncertainTakeAwaySubmission)
-            {
-                ResetFilters();
-                await LoadOrdersPageCoreAsync(1, null, cts.Token);
-                if (cts.IsCancellationRequested || IsDisposed) return;
-                ShowFeedback("Revisa las órdenes recientes para comprobar si se registró el pedido para llevar. Vacía el borrador antes de crear otro pedido.", isError: false);
-                return;
-            }
-
-            var tableState = await tables.GetByIdAsync(tableId!.Value, cts.Token);
-            await LoadCatalogAndTablesCoreAsync(tableState.Status == TableStatus.Available ? tableState.Id : null, tableState.Id, cts.Token);
-            await LoadOrdersPageCoreAsync(1, null, cts.Token);
-            uncertainSubmissionTableId = null;
-
-            var activeOrder = currentOrders.FirstOrDefault(o => o.TableId == tableState.Id && OrderApiService.IsActiveOrder(o.Status));
-            if (activeOrder is not null)
-            {
-                var detailed = await orders.GetByIdAsync(activeOrder.Id, cts.Token);
-                ReplaceSelectedOrder(detailed);
-                ShowFeedback(
-                    $"Se encontró la Orden #{detailed.Id} activa en la Mesa #{tableState.Number:00} ({OrderApiService.FormatStatus(detailed.Status)}, Total {detailed.Total:C2}). Revisa sus líneas antes de vaciar o enviar el borrador.",
-                    isError: false);
-            }
-            else
-            {
-                ShowFeedback(
-                    $"La Mesa #{tableState.Number:00} sigue {TableApiService.FormatStatus(tableState.Status)} y no registra una orden activa nueva. Ya puedes enviar el borrador si corresponde.",
-                    isError: false);
-            }
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private async Task ReloadSelectedOrderAsync()
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current) return;
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            var refreshed = await orders.GetByIdAsync(current.Id, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            ReplaceSelectedOrder(refreshed);
-            ShowFeedback($"Orden #{refreshed.Id} recargada (Versión {refreshed.Version}, Estado: {OrderApiService.FormatStatus(refreshed.Status)}).", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private async Task AddLineToSelectedOrderAsync()
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current) return;
-        if (addLineProductCombo.SelectedItem is not ProductComboItem { Product: var product })
-        {
-            ShowFeedback("Selecciona un producto disponible para agregar a la orden.", isError: true);
-            return;
-        }
-
-        var quantity = (int)addLineQuantity.Value;
-        var note = addLineNote.Text;
-        await ExecuteOrderMutationAsync(
-            current.Id,
-            token => orders.AddItemAsync(current.Id, product.Id, quantity, note, token),
-            updated =>
-            {
-                addLineQuantity.Value = 1;
-                addLineNote.Clear();
-                return $"Línea agregada a la Orden #{updated.Id}. Nuevo total del servidor: {updated.Total:C2}.";
-            });
-    }
-
-    private async Task UpdateSelectedLineAsync()
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current || selectedDetail is not { } detail) return;
-        var quantity = (int)editLineQuantity.Value;
-        var note = editLineNote.Text;
-
-        await ExecuteOrderMutationAsync(
-            current.Id,
-            token => orders.UpdateItemAsync(current.Id, detail.Id, quantity, note, token),
-            updated => $"Línea #{detail.Id} actualizada en la Orden #{updated.Id}. Total del servidor: {updated.Total:C2}.");
-    }
-
-    private async Task RemoveSelectedLineAsync()
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current || selectedDetail is not { } detail) return;
-
-        await ExecuteOrderMutationAsync(
-            current.Id,
-            token => orders.RemoveItemAsync(current.Id, detail.Id, token),
-            updated => $"Línea #{detail.Id} eliminada de la Orden #{updated.Id}. Total del servidor: {updated.Total:C2}.");
-    }
-
-    private async Task ChangeSelectedOrderStatusAsync(OrderStatus nextStatus)
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current) return;
-
-        await ExecuteOrderMutationAsync(
-            current.Id,
-            token => orders.ChangeStatusAsync(current.Id, nextStatus, current.Version, token),
-            updated => $"Orden #{updated.Id} actualizada a estado {OrderApiService.FormatStatus(updated.Status)}.",
-            refreshTablesAfterSuccess: nextStatus == OrderStatus.Cancelled);
-    }
-
-    private async Task ConfirmAndCancelSelectedOrderAsync()
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current) return;
-        var message = current.TableId.HasValue
-            ? $"¿Deseas cancelar la Orden #{current.Id} de la Mesa #{current.TableNumber ?? current.TableId}?\n\nSi no hay otra orden activa en la mesa, esta quedará disponible."
-            : $"¿Deseas cancelar la Orden #{current.Id} para llevar?";
-        var confirmation = MessageBox.Show(
-            this,
-            message,
-            "Confirmar cancelación de orden",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning,
-            MessageBoxDefaultButton.Button2);
-
-        if (confirmation == DialogResult.Yes)
-            await ChangeSelectedOrderStatusAsync(OrderStatus.Cancelled);
-    }
-
-    private async Task RequestSelectedOrderAccountAsync()
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current) return;
-
-        await ExecuteOrderMutationAsync(
-            current.Id,
-            token => orders.RequestAccountAsync(current.Id, current.Version, accountRequested: true, token),
-            updated => $"Cuenta solicitada para la Orden #{updated.Id} (Total: {updated.Total:C2}).");
-    }
-
-    private async Task ExecuteOrderMutationAsync(
-        long orderId,
-        Func<CancellationToken, Task<OrderDto>> mutation,
-        Func<OrderDto, string> successMessage,
-        bool refreshTablesAfterSuccess = false)
-    {
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            var updated = await mutation(cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            if (refreshTablesAfterSuccess)
-                await LoadCatalogAndTablesCoreAsync(null, (tableFilterCombo.SelectedItem as TableFilterItem)?.TableId, cts.Token);
-
-            ReplaceSelectedOrder(updated);
-            ShowFeedback(successMessage(updated), isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            if (error.StatusCode == HttpStatusCode.Conflict || error.StatusCode is null || (int)error.StatusCode.Value >= 500)
-            {
-                try
-                {
-                    var reloaded = await orders.GetByIdAsync(orderId, cts.Token);
-                    if (!cts.IsCancellationRequested && !IsDisposed)
-                    {
-                        ReplaceSelectedOrder(reloaded);
-                        ShowFeedback(
-                            $"{error.Message} Se recargó la Orden #{reloaded.Id} (Versión {reloaded.Version}, Estado: {OrderApiService.FormatStatus(reloaded.Status)}) para que revises los datos actuales.",
-                            isError: true);
-                        return;
-                    }
-                }
-                catch (ApiException)
-                {
-                    // Keep original error message if reload also fails.
-                }
-                catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
-            }
-
-            ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private void ReplaceSelectedOrder(OrderDto updated)
-    {
-        var preferredDetailId = selectedDetail?.Id;
-        selectedOrder = updated;
-
-        var list = currentOrders.ToList();
-        var index = list.FindIndex(o => o.Id == updated.Id);
-        if (index >= 0) list[index] = updated;
-        else list.Insert(0, updated);
-        currentOrders = list;
-
-        BindOrdersGrid(updated.Id);
-        BindDetailsGrid(preferredDetailId);
-        UpdateSelectedOrderView();
-    }
-
-    private Control BuildNewOrderCard()
-    {
-        var card = DesktopTheme.Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
-
-        var headerRow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 10)
-        };
-        var titleLabel = DesktopTheme.Label("1. Crear nueva orden", DesktopTheme.Strong, DesktopTheme.Ink);
-        titleLabel.Margin = new Padding(0, 8, 16, 0);
-        headerRow.Controls.Add(titleLabel);
-        headerRow.Controls.Add(reloadCatalogButton);
-        card.Controls.Add(headerRow);
-
-        var inputBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 10)
-        };
-
-        newOrderTableCombo.AccessibleName = "Mesa disponible para la nueva orden";
-        newOrderProductCombo.AccessibleName = "Producto disponible para agregar al borrador";
-        newOrderQuantity.AccessibleName = "Cantidad del producto para el borrador";
-        newOrderItemNote.AccessibleName = "Nota del producto en el borrador";
-
-        inputBar.Controls.Add(LabeledField("Mesa disponible", newOrderTableCombo));
-        takeAwayToggle.Margin = new Padding(0, 25, 12, 0);
-        inputBar.Controls.Add(takeAwayToggle);
-        inputBar.Controls.Add(LabeledField("Producto (ID · Nombre · Precio)", newOrderProductCombo));
-        inputBar.Controls.Add(LabeledField("Cant.", newOrderQuantity));
-        inputBar.Controls.Add(LabeledField("Nota de línea", newOrderItemNote));
-        addDraftButton.Margin = new Padding(0, 22, 8, 0);
-        inputBar.Controls.Add(addDraftButton);
-        card.Controls.Add(inputBar);
-
-        ConfigureGrid(draftGrid, "Líneas en borrador de la nueva orden", 130);
-        draftGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductId", HeaderText = "ID Prod.", FillWeight = 12 });
-        draftGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductName", HeaderText = "Producto", FillWeight = 34 });
-        draftGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Quantity", HeaderText = "Cant.", FillWeight = 12 });
-        draftGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "UnitPrice", HeaderText = "Precio Catálogo", FillWeight = 16 });
-        draftGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Subtotal", HeaderText = "Subtotal Est.", FillWeight = 16 });
-        draftGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Note", HeaderText = "Nota", FillWeight = 22 });
-        draftGrid.SelectionChanged += (_, _) => UpdateDraftActionStates();
-        card.Controls.Add(draftGrid);
-
-        var footerBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 10, 0, 0)
-        };
-        newOrderNotes.AccessibleName = "Notas generales de la nueva orden";
-        newOrderNotes.Margin = new Padding(0, 6, 12, 6);
-        removeDraftButton.Margin = new Padding(0, 0, 8, 6);
-        clearDraftButton.Margin = new Padding(0, 0, 16, 6);
-        draftTotalLabel.Margin = new Padding(0, 9, 16, 6);
-        createOrderButton.Margin = new Padding(0, 0, 8, 6);
-        verifyUncertainButton.Margin = new Padding(0, 0, 0, 6);
+        uncertainSubmissionTableId = null;
+        uncertainTakeAwaySubmission = false;
         verifyUncertainButton.Visible = false;
-
-        footerBar.Controls.Add(removeDraftButton);
-        footerBar.Controls.Add(clearDraftButton);
-        footerBar.Controls.Add(newOrderNotes);
-        footerBar.Controls.Add(draftTotalLabel);
-        footerBar.Controls.Add(createOrderButton);
-        footerBar.Controls.Add(verifyUncertainButton);
-        card.Controls.Add(footerBar);
-
-        return card;
+        modeTabs.SelectedIndex = 0;
+        await LoadOrdersPageOnlyAsync(1, null);
     }
 
-    private Control BuildOrdersListCard()
+    private async Task RunOrderActionAsync(Func<OrderDto, Task<OrderDto>> action, string successMessage)
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
+        if (pendingOperation is not null || selectedOrder is not { } current) return;
+        Form1.CancelOperationalRead(this);
+        using var cts = new CancellationTokenSource();
+        pendingOperation = cts;
+        SetBusy(true);
+        feedback.Clear();
 
-        var heading = DesktopTheme.Label("2. Consultar y filtrar órdenes", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
-
-        var filterBar = new FlowLayoutPanel
+        try
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 10)
-        };
-
-        tableFilterCombo.AccessibleName = "Filtrar órdenes por mesa";
-        statusFilterCombo.AccessibleName = "Filtrar órdenes por estado";
-        orderIdFilter.AccessibleName = "Filtrar por número de orden";
-        startDatePicker.AccessibleName = "Fecha inicial del filtro";
-        endDatePicker.AccessibleName = "Fecha final del filtro";
-
-        filterBar.Controls.Add(LabeledField("Mesa", tableFilterCombo));
-        filterBar.Controls.Add(LabeledField("Estado", statusFilterCombo));
-        filterBar.Controls.Add(LabeledField("ID Orden (0=todas)", orderIdFilter));
-
-        dateRangeToggle.ForeColor = DesktopTheme.Ink;
-        dateRangeToggle.Margin = new Padding(6, 28, 8, 0);
-        filterBar.Controls.Add(dateRangeToggle);
-        filterBar.Controls.Add(LabeledField("Desde", startDatePicker));
-        filterBar.Controls.Add(LabeledField("Hasta", endDatePicker));
-
-        searchOrdersButton.Margin = new Padding(4, 22, 8, 0);
-        clearFiltersButton.Margin = new Padding(0, 22, 0, 0);
-        filterBar.Controls.Add(searchOrdersButton);
-        filterBar.Controls.Add(clearFiltersButton);
-        card.Controls.Add(filterBar);
-
-        ConfigureGrid(ordersGrid, "Listado de órdenes", 165);
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "OrderId", HeaderText = "ID Orden", FillWeight = 13 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Table", HeaderText = "Mesa", FillWeight = 15 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 18 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Account", HeaderText = "Cuenta", FillWeight = 14 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Total", HeaderText = "Total Servidor", FillWeight = 16 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Items", HeaderText = "Líneas", FillWeight = 10 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Date", HeaderText = "Fecha", FillWeight = 22 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Version", HeaderText = "Versión", FillWeight = 10 });
-        card.Controls.Add(ordersGrid);
-
-        var pagerBar = new FlowLayoutPanel
+            var updated = await action(current);
+            if (cts.IsCancellationRequested || IsDisposed) return;
+            await LoadOrdersPageCoreAsync(currentPage, updated.Id, cts.Token);
+            feedback.ShowMessage(successMessage, SigerBannerTone.Success);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (ApiException error)
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 10, 0, 0)
-        };
-        prevPageButton.Margin = new Padding(0, 0, 8, 0);
-        nextPageButton.Margin = new Padding(0, 0, 14, 0);
-        pageStatusLabel.Margin = new Padding(0, 10, 0, 0);
-        pagerBar.Controls.Add(prevPageButton);
-        pagerBar.Controls.Add(nextPageButton);
-        pagerBar.Controls.Add(pageStatusLabel);
-        card.Controls.Add(pagerBar);
-
-        return card;
+            if (!cts.IsCancellationRequested && !IsDisposed)
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+        }
+        finally
+        {
+            pendingOperation = null;
+            if (!IsDisposed) SetBusy(false);
+        }
     }
 
-    private Control BuildOrderDetailCard()
+    private async Task CancelSelectedOrderAsync()
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
+        if (pendingOperation is not null || selectedOrder is not { } current) return;
+        var confirm = MessageBox.Show(
+            $"¿Seguro que deseas cancelar la orden #{current.Id}?",
+            "Confirmar cancelación",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
+        if (confirm != DialogResult.Yes) return;
 
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        selectedOrderTitle.Margin = new Padding(0, 0, 0, 4);
-        selectedOrderMeta.Margin = new Padding(0, 0, 0, 6);
-        selectedOrderNotes.Margin = new Padding(0, 0, 0, 4);
-        selectedOrderGuidance.Margin = new Padding(0, 0, 0, 12);
-
-        card.Controls.Add(selectedOrderTitle);
-        card.Controls.Add(selectedOrderMeta);
-        card.Controls.Add(selectedOrderNotes);
-        card.Controls.Add(selectedOrderGuidance);
-
-        var actionsBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 12)
-        };
-        reloadOrderButton.Margin = new Padding(0, 0, 8, 6);
-        markServedButton.Margin = new Padding(0, 0, 8, 6);
-        requestAccountButton.Margin = new Padding(0, 0, 8, 6);
-        cancelOrderButton.Margin = new Padding(0, 0, 0, 6);
-
-        actionsBar.Controls.Add(reloadOrderButton);
-        actionsBar.Controls.Add(markServedButton);
-        actionsBar.Controls.Add(requestAccountButton);
-        actionsBar.Controls.Add(cancelOrderButton);
-        card.Controls.Add(actionsBar);
-
-        ConfigureGrid(detailsGrid, "Líneas de la orden seleccionada", 155);
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "DetailId", HeaderText = "ID Línea", FillWeight = 12 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductId", HeaderText = "ID Producto", FillWeight = 13 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductName", HeaderText = "Producto", FillWeight = 29 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Quantity", HeaderText = "Cant.", FillWeight = 10 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "UnitPrice", HeaderText = "Precio Unit.", FillWeight = 15 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Subtotal", HeaderText = "Subtotal", FillWeight = 15 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Note", HeaderText = "Nota", FillWeight = 22 });
-        card.Controls.Add(detailsGrid);
-
-        var addLineBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 12, 0, 6)
-        };
-        addLineProductCombo.AccessibleName = "Producto para agregar a la orden seleccionada";
-        addLineQuantity.AccessibleName = "Cantidad para agregar a la orden seleccionada";
-        addLineNote.AccessibleName = "Nota para la nueva línea de la orden";
-        addLineButton.Margin = new Padding(0, 22, 0, 0);
-
-        addLineBar.Controls.Add(LabeledField("Agregar producto a esta orden", addLineProductCombo));
-        addLineBar.Controls.Add(LabeledField("Cant.", addLineQuantity));
-        addLineBar.Controls.Add(LabeledField("Nota", addLineNote));
-        addLineBar.Controls.Add(addLineButton);
-        card.Controls.Add(addLineBar);
-
-        var editLineBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 6, 0, 0)
-        };
-        selectedLineLabel.Margin = new Padding(0, 26, 14, 0);
-        editLineQuantity.AccessibleName = "Nueva cantidad para la línea seleccionada";
-        editLineNote.AccessibleName = "Nueva nota para la línea seleccionada";
-        updateLineButton.Margin = new Padding(0, 22, 8, 0);
-        removeLineButton.Margin = new Padding(0, 22, 0, 0);
-
-        editLineBar.Controls.Add(selectedLineLabel);
-        editLineBar.Controls.Add(DesktopTheme.LabeledField("Cant. línea", editLineQuantity));
-        editLineBar.Controls.Add(DesktopTheme.LabeledField("Nota línea", editLineNote));
-        editLineBar.Controls.Add(updateLineButton);
-        editLineBar.Controls.Add(removeLineButton);
-        card.Controls.Add(editLineBar);
-
-        return card;
+        await RunOrderActionAsync(o => orders.ChangeStatusAsync(o.Id, OrderStatus.Cancelled, o.Version, CancellationToken.None), $"Orden #{current.Id} cancelada.");
     }
 
-    private static void ConfigureGrid(DataGridView grid, string accessibleName, int height) =>
-        DesktopTheme.ConfigureGrid(grid, accessibleName, height);
+    private async Task ShowAddProductDialogAsync()
+    {
+        if (pendingOperation is not null || selectedOrder is not { } current) return;
+        if (availableProducts.Count == 0) return;
 
-    private static Control LabeledField(string caption, Control input) =>
-        DesktopTheme.LabeledField(caption, input);
+        using var dialog = new SigerDialog($"Agregar producto — Orden #{current.Id}", 460, 350);
+        var stack = DesktopTheme.Stack();
+        stack.Dock = DockStyle.Top;
+        stack.BackColor = ThemeColors.Surface;
 
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
+        var prodSelect = new SigerSelect { Dock = DockStyle.Top, AccessibleName = "Producto" };
+        var prodItems = availableProducts.Select(p => (object)new ProductComboItem(p, $"{p.Name}  —  {DesktopFormat.Money(p.Price)}")).ToList();
+        prodSelect.SetItems(prodItems, prodItems.Count > 0 ? 0 : -1);
+
+        var qtyInput = new SigerNumberInput { Minimum = 1, Maximum = 50, Value = 1, Width = 140, AccessibleName = "Cantidad" };
+        var noteInput = new SigerTextBox { PlaceholderText = "Nota opcional", Height = 38, MinimumSize = new Size(160, 38), Dock = DockStyle.Top };
+
+        stack.Controls.Add(new Label { Text = "Producto", Font = ThemeTypography.Small, ForeColor = ThemeColors.InkSoft, AutoSize = true, Margin = new Padding(0, 0, 0, 4) });
+        stack.Controls.Add(prodSelect);
+        stack.Controls.Add(new Label { Text = "Cantidad", Font = ThemeTypography.Small, ForeColor = ThemeColors.InkSoft, AutoSize = true, Margin = new Padding(0, 12, 0, 4) });
+        stack.Controls.Add(qtyInput);
+        stack.Controls.Add(new Label { Text = "Nota (opcional)", Font = ThemeTypography.Small, ForeColor = ThemeColors.InkSoft, AutoSize = true, Margin = new Padding(0, 12, 0, 4) });
+        stack.Controls.Add(noteInput);
+
+        dialog.SetBody(stack);
+
+        var cancelBtn = new SigerButton("Cancelar", SigerButtonVariant.Secondary) { DialogResult = DialogResult.Cancel };
+        var addBtn = new SigerButton("Agregar", SigerButtonVariant.Primary);
+        dialog.AddFooterButton(addBtn);
+        dialog.AddFooterButton(cancelBtn);
+        dialog.CancelButton = cancelBtn;
+
+        addBtn.Click += async (_, _) =>
+        {
+            if (prodSelect.SelectedItem is not ProductComboItem chosen) return;
+            addBtn.Enabled = false;
+            try
+            {
+                var updated = await orders.AddItemAsync(
+                    current.Id,
+                    chosen.Product.Id,
+                    (int)qtyInput.Value,
+                    string.IsNullOrWhiteSpace(noteInput.Text) ? null : noteInput.Text.Trim(),
+                    CancellationToken.None);
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+                await LoadOrdersPageOnlyAsync(currentPage, updated.Id);
+                feedback.ShowMessage($"Producto agregado a la orden #{current.Id}.", SigerBannerTone.Success);
+            }
+            catch (ApiException ex)
+            {
+                dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error);
+                addBtn.Enabled = true;
+            }
+        };
+
+        dialog.ShowDialog(FindForm());
+    }
 
     private void PopulateStatusFilter()
     {
-        statusFilterCombo.Items.Clear();
-        statusFilterCombo.Items.Add(new StatusFilterItem(null, "Todos los estados"));
-        foreach (var status in Enum.GetValues<OrderStatus>())
-            statusFilterCombo.Items.Add(new StatusFilterItem(status, OrderApiService.FormatStatus(status)));
-        statusFilterCombo.SelectedIndex = 0;
+        suppressFilterReload = true;
+        try
+        {
+            var items = new List<object> { new StatusFilterItem(null, "Todos los estados") };
+            foreach (var st in Enum.GetValues<OrderStatus>())
+                items.Add(new StatusFilterItem(st, OrderApiService.FormatStatus(st)));
+            statusFilterSelect.SetItems(items, 0);
+        }
+        finally
+        {
+            suppressFilterReload = false;
+        }
     }
 
-    private void BindAvailableTables(long? preferredTableId)
+    private void BindTableSelects(long? preferredDraftTableId, long? filterTableId)
     {
-        var targetId = preferredTableId ?? (newOrderTableCombo.SelectedItem as TableComboItem)?.Table.Id;
-        newOrderTableCombo.Items.Clear();
-        int selectedIndex = -1;
-        for (var i = 0; i < availableTables.Count; i++)
+        suppressFilterReload = true;
+        try
         {
-            var table = availableTables[i];
-            var loc = string.IsNullOrWhiteSpace(table.Location) ? "Salón" : table.Location;
-            var item = new TableComboItem(table, $"Mesa #{table.Number:00} · {table.Capacity}p ({loc})");
-            newOrderTableCombo.Items.Add(item);
-            if (targetId.HasValue && table.Id == targetId.Value)
-                selectedIndex = i;
+            BindDraftTables(preferredDraftTableId);
+
+            var filterItemsList = new List<object> { new TableFilterItem(null, "Todas las mesas") };
+            var filterIdx = 0;
+            for (var i = 0; i < allTables.Count; i++)
+            {
+                var t = allTables[i];
+                filterItemsList.Add(new TableFilterItem(t.Id, $"Mesa {t.Number:00}"));
+                if (filterTableId.HasValue && t.Id == filterTableId.Value) filterIdx = i + 1;
+            }
+            tableFilterSelect.SetItems(filterItemsList, filterIdx);
+        }
+        finally
+        {
+            suppressFilterReload = false;
+        }
+    }
+
+    private void BindDraftTables(long? preferredId, TableDto? previous = null)
+    {
+        var items = availableTables.Select(t => new TableItem(t, $"Mesa {t.Number:00} ({t.Capacity} pers.)")).ToList();
+        var selected = items.FindIndex(item => item.Table.Id == preferredId);
+        if (selected < 0 && previous is not null)
+        {
+            selected = items.Count;
+            items.Add(new TableItem(previous, $"Mesa {previous.Number:00} (no disponible)"));
+        }
+        newOrderTableSelect.SetItems(items, selected >= 0 ? selected : items.Count > 0 ? 0 : -1);
+    }
+
+    private long? GetSelectedTableFilterId() =>
+        (tableFilterSelect.SelectedItem as TableFilterItem)?.TableId;
+
+    private void BuildCategoryButtons()
+    {
+        categoryBar.SuspendLayout();
+        try
+        {
+            while (categoryBar.Controls.Count > 0)
+                categoryBar.Controls[categoryBar.Controls.Count - 1].Dispose();
+
+            var categories = availableProducts
+                .Select(p => p.CategoryName)
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(c => c)
+                .ToArray();
+
+            AddCategoryPill("Todas", null);
+            foreach (var cat in categories)
+                AddCategoryPill(cat, cat);
+        }
+        finally
+        {
+            categoryBar.ResumeLayout(true);
+        }
+    }
+
+    private void AddCategoryPill(string label, string? categoryKey)
+    {
+        var isSelected = string.Equals(activeCategoryFilter, categoryKey, StringComparison.OrdinalIgnoreCase);
+        var btn = new SigerButton(label, isSelected ? SigerButtonVariant.Primary : SigerButtonVariant.Secondary)
+        {
+            ButtonSize = SigerButtonSize.Compact,
+            MinimumSize = new Size(64, 32),
+            Margin = new Padding(0, 0, 6, 6)
+        };
+        btn.Click += (_, _) =>
+        {
+            activeCategoryFilter = categoryKey;
+            BuildCategoryButtons();
+            RenderProductCards();
+        };
+        categoryBar.Controls.Add(btn);
+    }
+
+    private void RenderProductCards(bool resetScroll = true)
+    {
+        var loadToken = (imageLoadCts ??= new CancellationTokenSource()).Token;
+        var cardWidth = productCardsGrid.ComputeCardWidth();
+        var query = productSearchInput.Text.Trim();
+        var filtered = availableProducts.Where(p =>
+            (activeCategoryFilter is null || string.Equals(p.CategoryName, activeCategoryFilter, StringComparison.OrdinalIgnoreCase)) &&
+            (query.Length == 0 || p.Name.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
+        var visible = filtered.ToDictionary(product => product.Id);
+
+        productCardsGrid.BeginUpdate();
+        try
+        {
+            RemovePosSkeletons();
+            foreach (var (id, old) in tileVisuals.ToArray())
+            {
+                if (visible.TryGetValue(id, out var next) &&
+                    (old.Product.Version, old.Product.Name, old.Product.Price, old.Product.ImageUrl) ==
+                    (next.Version, next.Name, next.Price, next.ImageUrl)) continue;
+                tileVisuals.Remove(id);
+                old.Card.Dispose();
+            }
+            for (var i = 0; i < filtered.Length; i++)
+            {
+                var product = filtered[i];
+                if (!tileVisuals.ContainsKey(product.Id))
+                {
+                    var tile = BuildProductTile(product, loadToken);
+                    tile.Width = cardWidth;
+                    productCardsGrid.CardControls.Add(tile);
+                }
+                var card = tileVisuals[product.Id].Card;
+                if (productCardsGrid.CardControls.GetChildIndex(card) != i)
+                    productCardsGrid.CardControls.SetChildIndex(card, i);
+            }
+        }
+        finally
+        {
+            productCardsGrid.EndUpdate(resetScroll);
+        }
+    }
+
+    private void RefreshTileBadge(long productId)
+    {
+        if (!tileVisuals.TryGetValue(productId, out var pair)) return;
+        if (pair.Card.IsDisposed || pair.Thumb.IsDisposed) return;
+        var qty = draftItems.FirstOrDefault(d => d.Product.Id == productId)?.Quantity ?? 0;
+        pair.Card.BorderColor = qty > 0 ? ThemeColors.Espresso : ThemeColors.Line;
+        if (qty > 0)
+            pair.Thumb.SetBadge($"×{qty}", ThemeColors.Espresso, ThemeColors.Surface);
+        else
+            pair.Thumb.ClearBadge();
+    }
+
+    private Control BuildProductTile(ProductDto product, CancellationToken loadToken)
+    {
+        var initialQty = draftItems.FirstOrDefault(d => d.Product.Id == product.Id)?.Quantity ?? 0;
+        var card = new SigerCard
+        {
+            Width = 188,
+            Height = ThemeMetrics.Scale(204, DeviceDpi),
+            CornerRadius = ThemeMetrics.RadiusMd,
+            Interactive = true,
+            BorderColor = initialQty > 0 ? ThemeColors.Espresso : ThemeColors.Line,
+            Padding = new Padding(1, 1, 1, 10),
+            Margin = new Padding(0, 0, 12, 12),
+            Cursor = Cursors.Hand
+        };
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Surface,
+            Margin = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemeMetrics.Scale(114, DeviceDpi)));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemeMetrics.Scale(24, DeviceDpi)));
+
+        var thumb = new SigerAsyncImageBox
+        {
+            Dock = DockStyle.Fill,
+            TopCornerRadius = ThemeMetrics.RadiusMd - 1,
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        if (initialQty > 0)
+            thumb.SetBadge($"×{initialQty}", ThemeColors.Espresso, ThemeColors.Surface);
+        thumb.SetImageUrl(product.ImageUrl, ProductImageLoader.CatalogThumbSize, loadToken);
+
+        tileVisuals[product.Id] = (product, card, thumb);
+
+        var nameLbl = new Label
+        {
+            Text = product.Name,
+            Font = ThemeTypography.Strong,
+            ForeColor = ThemeColors.Ink,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(10, 0, 10, 0),
+            Cursor = Cursors.Hand
+        };
+
+        var priceLbl = new Label
+        {
+            Text = DesktopFormat.Money(product.Price),
+            Font = ThemeTypography.Strong,
+            ForeColor = ThemeColors.Terracotta,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(10, 0, 10, 0),
+            Cursor = Cursors.Hand
+        };
+
+        void OnAdd(object? _, EventArgs __) => AddProductToDraft(product);
+        void OnEnter(object? _, EventArgs __) => card.SetHoverState(true);
+        void OnLeave(object? _, EventArgs __)
+        {
+            if (!card.IsDisposed && !card.ClientRectangle.Contains(card.PointToClient(Cursor.Position)))
+                card.SetHoverState(false);
         }
 
-        if (selectedIndex >= 0) newOrderTableCombo.SelectedIndex = selectedIndex;
-        else if (!draftReservationId.HasValue && newOrderTableCombo.Items.Count > 0) newOrderTableCombo.SelectedIndex = 0;
+        card.Click += OnAdd;
+        thumb.Click += OnAdd; thumb.MouseEnter += OnEnter; thumb.MouseLeave += OnLeave;
+        nameLbl.Click += OnAdd; nameLbl.MouseEnter += OnEnter; nameLbl.MouseLeave += OnLeave;
+        priceLbl.Click += OnAdd; priceLbl.MouseEnter += OnEnter; priceLbl.MouseLeave += OnLeave;
+
+        layout.Controls.Add(thumb, 0, 0);
+        layout.Controls.Add(nameLbl, 0, 1);
+        layout.Controls.Add(priceLbl, 0, 2);
+        card.Controls.Add(layout);
+        return card;
     }
 
-    private void BindTableFilter(long? filterTableId)
+    private void AddProductToDraft(ProductDto product)
     {
-        var targetId = filterTableId ?? (tableFilterCombo.SelectedItem as TableFilterItem)?.TableId;
-        tableFilterCombo.Items.Clear();
-        tableFilterCombo.Items.Add(new TableFilterItem(null, "Todas las mesas"));
-        int selectedIndex = 0;
-        for (var i = 0; i < allTables.Count; i++)
+        var existing = draftItems.FirstOrDefault(d => d.Product.Id == product.Id);
+        if (existing is not null)
+            existing.Quantity++;
+        else
+            draftItems.Add(new DraftLine(product, 1, ""));
+        RenderCart();
+        RefreshTileBadge(product.Id);
+    }
+
+    private void RenderCart()
+    {
+        cartListPanel.SuspendLayout();
+        try
         {
-            var table = allTables[i];
-            tableFilterCombo.Items.Add(new TableFilterItem(table.Id, $"Mesa #{table.Number:00} ({TableApiService.FormatStatus(table.Status)})"));
-            if (targetId.HasValue && table.Id == targetId.Value)
-                selectedIndex = i + 1;
+            while (cartListPanel.Controls.Count > 0)
+                cartListPanel.Controls[cartListPanel.Controls.Count - 1].Dispose();
+
+            cartEmptyLabel.Visible = draftItems.Count == 0;
+            decimal total = 0m;
+            var totalItems = 0;
+
+            foreach (var line in draftItems.ToArray())
+            {
+                total += line.Product.Price * line.Quantity;
+                totalItems += line.Quantity;
+
+                var row = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Top,
+                    ColumnCount = 2,
+                    RowCount = 1,
+                    AutoSize = true,
+                    BackColor = ThemeColors.Surface,
+                    Padding = new Padding(0, 6, 4, 6),
+                    Margin = Padding.Empty
+                };
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+                var infoStack = DesktopTheme.Stack();
+                infoStack.Dock = DockStyle.Fill;
+                infoStack.BackColor = ThemeColors.Surface;
+                infoStack.Controls.Add(new Label
+                {
+                    Text = line.Product.Name,
+                    Font = ThemeTypography.Strong,
+                    ForeColor = ThemeColors.Ink,
+                    AutoSize = true,
+                    MaximumSize = new Size(190, 0)
+                });
+                infoStack.Controls.Add(new Label
+                {
+                    Text = DesktopFormat.Money(line.Product.Price * line.Quantity),
+                    Font = ThemeTypography.Small,
+                    ForeColor = ThemeColors.Terracotta,
+                    AutoSize = true
+                });
+
+                var qtyControls = new FlowLayoutPanel
+                {
+                    AutoSize = true,
+                    WrapContents = false,
+                    BackColor = ThemeColors.Surface,
+                    Anchor = AnchorStyles.Right,
+                    Margin = Padding.Empty
+                };
+                var minusBtn = new SigerButton("−", SigerButtonVariant.Secondary) { Size = new Size(30, 30), MinimumSize = new Size(30, 30), Padding = Padding.Empty };
+                var qtyLbl = new Label { Text = line.Quantity.ToString(), Font = ThemeTypography.Strong, ForeColor = ThemeColors.Ink, AutoSize = true, Margin = new Padding(8, 6, 8, 0) };
+                var plusBtn = new SigerButton("+", SigerButtonVariant.Secondary) { Size = new Size(30, 30), MinimumSize = new Size(30, 30), Padding = Padding.Empty };
+
+                minusBtn.Click += (_, _) =>
+                {
+                    line.Quantity--;
+                    if (line.Quantity <= 0) draftItems.Remove(line);
+                    RenderCart();
+                    RefreshTileBadge(line.Product.Id);
+                };
+                plusBtn.Click += (_, _) =>
+                {
+                    line.Quantity++;
+                    RenderCart();
+                    RefreshTileBadge(line.Product.Id);
+                };
+
+                qtyControls.Controls.Add(minusBtn);
+                qtyControls.Controls.Add(qtyLbl);
+                qtyControls.Controls.Add(plusBtn);
+
+                row.Controls.Add(infoStack, 0, 0);
+                row.Controls.Add(qtyControls, 1, 0);
+                cartListPanel.Controls.Add(row);
+
+                cartListPanel.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = ThemeColors.Line, Margin = Padding.Empty });
+            }
+
+            cartCountLabel.Text = totalItems == 1 ? "1 artículo" : $"{totalItems} artículos";
+            cartTotalLabel.Text = DesktopFormat.Money(total);
+            submitOrderButton.Enabled = pendingOperation is null && draftItems.Count > 0;
         }
-        tableFilterCombo.SelectedIndex = selectedIndex;
-    }
-
-    private void BindProductCombos()
-    {
-        var prevNewId = (newOrderProductCombo.SelectedItem as ProductComboItem)?.Product.Id;
-        var prevAddId = (addLineProductCombo.SelectedItem as ProductComboItem)?.Product.Id;
-        newOrderProductCombo.Items.Clear();
-        addLineProductCombo.Items.Clear();
-
-        int newIdx = -1;
-        int addIdx = -1;
-        for (var i = 0; i < availableProducts.Count; i++)
+        finally
         {
-            var p = availableProducts[i];
-            var text = $"[#{p.Id}] {p.Name} — {p.Price:C2} ({p.CategoryName})";
-            var item = new ProductComboItem(p, text);
-            newOrderProductCombo.Items.Add(item);
-            addLineProductCombo.Items.Add(item);
-            if (prevNewId.HasValue && p.Id == prevNewId.Value) newIdx = i;
-            if (prevAddId.HasValue && p.Id == prevAddId.Value) addIdx = i;
+            cartListPanel.ResumeLayout(true);
         }
-
-        if (newIdx >= 0) newOrderProductCombo.SelectedIndex = newIdx;
-        else if (newOrderProductCombo.Items.Count > 0) newOrderProductCombo.SelectedIndex = 0;
-
-        if (addIdx >= 0) addLineProductCombo.SelectedIndex = addIdx;
-        else if (addLineProductCombo.Items.Count > 0) addLineProductCombo.SelectedIndex = 0;
+        cartScrollHost.QueueScrollLayout();
     }
 
-    private void RefreshDraftView()
-    {
-        draftGrid.Rows.Clear();
-        decimal estimatedTotal = 0m;
-        foreach (var line in draftItems)
-        {
-            var subtotal = line.UnitPrice * line.Quantity;
-            estimatedTotal += subtotal;
-            var rowIndex = draftGrid.Rows.Add(
-                $"#{line.ProductId}",
-                line.ProductName,
-                line.Quantity.ToString(CultureInfo.InvariantCulture),
-                line.UnitPrice.ToString("C2", CultureInfo.CurrentCulture),
-                subtotal.ToString("C2", CultureInfo.CurrentCulture),
-                line.Note ?? "");
-            draftGrid.Rows[rowIndex].Tag = line;
-        }
-
-        var reservationNote = draftReservationId.HasValue ? $" · Vinculada a Reserva #{draftReservationId.Value}" : "";
-        draftTotalLabel.Text = $"Total estimado borrador: {estimatedTotal:C2}{reservationNote} (el servidor calcula el importe final)";
-        UpdateDraftActionStates();
-    }
-
-    private void UpdateDraftActionStates()
-    {
-        var busy = pendingOperation is not null;
-        var hasDraft = draftItems.Count > 0;
-        var hasDraftSelection = draftGrid.CurrentRow?.Tag is DraftLine;
-        var hasAvailableTable = newOrderTableCombo.SelectedItem is TableComboItem;
-        var hasAvailableProduct = newOrderProductCombo.SelectedItem is ProductComboItem;
-        var canEditDraft = !busy && !uncertainTakeAwaySubmission;
-
-        takeAwayToggle.Enabled = canEditDraft && !draftReservationId.HasValue;
-        newOrderTableCombo.Enabled = canEditDraft && !takeAwayToggle.Checked && !draftReservationId.HasValue;
-        addDraftButton.Enabled = canEditDraft && hasAvailableProduct;
-        removeDraftButton.Enabled = canEditDraft && hasDraftSelection;
-        clearDraftButton.Enabled = !busy && (hasDraft || newOrderNotes.TextLength > 0);
-        createOrderButton.Enabled = canEditDraft && hasDraft && (takeAwayToggle.Checked || hasAvailableTable);
-        var uncertain = uncertainSubmissionTableId.HasValue || uncertainTakeAwaySubmission;
-        verifyUncertainButton.Text = UncertainOrderAction;
-        verifyUncertainButton.Visible = uncertain;
-        verifyUncertainButton.Enabled = !busy && uncertain;
-    }
-
-    private string UncertainOrderAction => uncertainTakeAwaySubmission ? "Consultar órdenes recientes" : "Consultar mesa y órdenes recientes";
-
-    private void BindOrdersGrid(long? preferredOrderId)
+    private void BindOrdersGrid(long? selectOrderId)
     {
         suppressOrdersSelection = true;
         try
         {
             ordersGrid.Rows.Clear();
-            int selectedIndex = -1;
+            var selectedIdx = -1;
             for (var i = 0; i < currentOrders.Count; i++)
             {
-                var order = currentOrders[i];
-                var tableText = order.TableNumber.HasValue
-                    ? $"Mesa #{order.TableNumber.Value:00}"
-                    : order.TableId.HasValue ? $"Mesa #{order.TableId.Value}" : "Para llevar";
-                var rowIndex = ordersGrid.Rows.Add(
-                    $"#{order.Id}",
-                    tableText,
-                    OrderApiService.FormatStatus(order.Status),
-                    order.AccountRequested ? "Solicitada" : "No",
-                    order.Total.ToString("C2", CultureInfo.CurrentCulture),
-                    order.Details.Count.ToString(CultureInfo.InvariantCulture),
-                    order.OrderDateTime.ToLocalTime().ToString("g", CultureInfo.CurrentCulture),
-                    order.Version.ToString(CultureInfo.InvariantCulture));
-                ordersGrid.Rows[rowIndex].Tag = order;
-                if (preferredOrderId.HasValue && order.Id == preferredOrderId.Value)
-                    selectedIndex = rowIndex;
+                var o = currentOrders[i];
+                var dest = o.Type == OrderType.TakeAway ? "Para llevar" : o.TableNumber.HasValue ? $"Mesa {o.TableNumber.Value:00}" : "Salón";
+                var idx = ordersGrid.Rows.Add($"#{o.Id}", dest, OrderApiService.FormatStatus(o.Status), DesktopFormat.Money(o.Total), DesktopFormat.TimeShort(o.OrderDateTime));
+                ordersGrid.Rows[idx].Tag = o;
+                if (selectOrderId.HasValue && o.Id == selectOrderId.Value) selectedIdx = idx;
             }
 
-            if (selectedIndex < 0 && currentOrders.Count > 0)
-                selectedIndex = 0;
-
-            if (selectedIndex >= 0)
+            if (selectedIdx >= 0)
             {
                 ordersGrid.ClearSelection();
-                ordersGrid.Rows[selectedIndex].Selected = true;
-                ordersGrid.CurrentCell = ordersGrid.Rows[selectedIndex].Cells[0];
-                selectedOrder = currentOrders[selectedIndex];
+                ordersGrid.Rows[selectedIdx].Selected = true;
+                ordersGrid.CurrentCell = ordersGrid.Rows[selectedIdx].Cells[0];
+                selectedOrder = currentOrders[selectedIdx];
+            }
+            else if (currentOrders.Count > 0)
+            {
+                ordersGrid.Rows[0].Selected = true;
+                selectedOrder = currentOrders[0];
             }
             else
             {
                 selectedOrder = null;
-                selectedDetail = null;
             }
         }
         finally
@@ -1202,190 +1080,347 @@ internal sealed class OrdersForm : UserControl
             suppressOrdersSelection = false;
         }
 
-        pageStatusLabel.Text = $"Página {currentPage} de {totalPages} · {totalOrdersCount} {(totalOrdersCount == 1 ? "orden" : "órdenes")}";
+        pageStatusLabel.Text = $"Página {currentPage} de {totalPages}  ·  {totalOrdersCount} órdenes";
         prevPageButton.Enabled = pendingOperation is null && currentPage > 1;
         nextPageButton.Enabled = pendingOperation is null && currentPage < totalPages;
-        BindDetailsGrid(selectedDetail?.Id);
-        UpdateSelectedOrderView();
+        UpdateSelectedOrderPanel();
     }
 
-    private void BindDetailsGrid(long? preferredDetailId)
+    private void UpdateSelectedOrderPanel()
     {
-        suppressDetailsSelection = true;
-        try
+        detailItemsGrid.Rows.Clear();
+        if (selectedOrder is null)
         {
-            detailsGrid.Rows.Clear();
-            var details = selectedOrder?.Details?.ToArray() ?? [];
-            int selectedIndex = -1;
-            for (var i = 0; i < details.Length; i++)
-            {
-                var d = details[i];
-                var rowIndex = detailsGrid.Rows.Add(
-                    $"#{d.Id}",
-                    $"#{d.ProductId}",
-                    d.ProductName,
-                    d.Quantity.ToString(CultureInfo.InvariantCulture),
-                    d.UnitPrice.ToString("C2", CultureInfo.CurrentCulture),
-                    d.Subtotal.ToString("C2", CultureInfo.CurrentCulture),
-                    d.Note ?? "");
-                detailsGrid.Rows[rowIndex].Tag = d;
-                if (preferredDetailId.HasValue && d.Id == preferredDetailId.Value)
-                    selectedIndex = rowIndex;
-            }
-
-            if (selectedIndex < 0 && details.Length > 0)
-                selectedIndex = 0;
-
-            if (selectedIndex >= 0)
-            {
-                detailsGrid.ClearSelection();
-                detailsGrid.Rows[selectedIndex].Selected = true;
-                detailsGrid.CurrentCell = detailsGrid.Rows[selectedIndex].Cells[0];
-                selectedDetail = details[selectedIndex];
-            }
-            else
-            {
-                selectedDetail = null;
-            }
-        }
-        finally
-        {
-            suppressDetailsSelection = false;
-        }
-
-        SyncSelectedDetailEditor();
-    }
-
-    private void SyncSelectedDetailEditor()
-    {
-        var busy = pendingOperation is not null;
-        var canEdit = selectedOrder is not null && OrderApiService.CanEditItems(selectedOrder.Status);
-        if (selectedDetail is { } detail)
-        {
-            selectedLineLabel.Text = $"Línea #{detail.Id} (Prod. #{detail.ProductId} · {detail.ProductName})";
-            editLineQuantity.Value = Math.Clamp(detail.Quantity, (int)editLineQuantity.Minimum, (int)editLineQuantity.Maximum);
-            editLineNote.Text = detail.Note ?? "";
-            editLineQuantity.Enabled = editLineNote.Enabled = updateLineButton.Enabled = removeLineButton.Enabled = !busy && canEdit;
-        }
-        else
-        {
-            selectedLineLabel.Text = "Línea seleccionada: ninguna";
-            editLineQuantity.Value = 1;
-            editLineNote.Clear();
-            editLineQuantity.Enabled = editLineNote.Enabled = updateLineButton.Enabled = removeLineButton.Enabled = false;
-        }
-    }
-
-    private void UpdateSelectedOrderView()
-    {
-        var busy = pendingOperation is not null;
-        if (selectedOrder is not { } order)
-        {
-            selectedOrderTitle.Text = "Selecciona una orden o crea una nueva";
-            selectedOrderMeta.Text = "Ninguna orden seleccionada.";
-            selectedOrderNotes.Text = "";
-            selectedOrderGuidance.Text = "Usa el listado superior para elegir una orden y consultar sus líneas, modificar productos, cambiar estado o solicitar cuenta.";
-            reloadOrderButton.Enabled = false;
-            markServedButton.Enabled = false;
-            requestAccountButton.Enabled = false;
-            cancelOrderButton.Enabled = false;
-            addLineProductCombo.Enabled = addLineQuantity.Enabled = addLineNote.Enabled = addLineButton.Enabled = false;
-            SyncSelectedDetailEditor();
+            detailTitleLabel.Text = "Selecciona una orden";
+            detailMetaLabel.Text = "Elige una orden de la lista para ver sus productos y acciones.";
+            detailTotalLabel.Text = DesktopFormat.Money(0m);
+            markServedButton.Visible = requestAccountButton.Visible = addProductToOrderButton.Visible = cancelOrderButton.Visible = false;
             return;
         }
 
-        var tableText = order.TableNumber.HasValue
-            ? $"Mesa #{order.TableNumber.Value:00} (ID #{order.TableId})"
-            : order.TableId.HasValue ? $"Mesa #{order.TableId.Value}" : "Para llevar";
-        selectedOrderTitle.Text = $"Orden #{order.Id} · {tableText}";
-        var reservationMeta = order.ReservationId.HasValue ? $"   |   Reserva: #{order.ReservationId.Value}" : "";
-        selectedOrderMeta.Text =
-            $"Estado: {OrderApiService.FormatStatus(order.Status)}{reservationMeta}   |   " +
-            $"Cuenta: {(order.AccountRequested ? "Solicitada" : "No solicitada")}   |   " +
-            $"Total servidor: {order.Total:C2}   |   " +
-            $"Versión: {order.Version}";
-        selectedOrderNotes.Text = string.IsNullOrWhiteSpace(order.Notes)
-            ? "Notas de la orden: sin notas."
-            : $"Notas de la orden: {order.Notes}";
+        var dest = selectedOrder.Type == OrderType.TakeAway ? "Para llevar" : selectedOrder.TableNumber.HasValue ? $"Mesa {selectedOrder.TableNumber.Value:00}" : "Salón";
+        detailTitleLabel.Text = $"{dest}  ·  Orden #{selectedOrder.Id}";
+        detailMetaLabel.Text = $"{OrderApiService.FormatStatus(selectedOrder.Status)}  ·  {DesktopFormat.DateTimeShort(selectedOrder.OrderDateTime)}";
+        detailTotalLabel.Text = DesktopFormat.Money(selectedOrder.Total);
 
-        selectedOrderGuidance.Text = order.Status switch
+        foreach (var d in selectedOrder.Details)
+            detailItemsGrid.Rows.Add(d.Quantity, d.ProductName, DesktopFormat.Money(d.Subtotal));
+
+        markServedButton.Visible = selectedOrder.Type == OrderType.Table && OrderApiService.CanMarkServed(selectedOrder.Status);
+        requestAccountButton.Visible = selectedOrder.Type == OrderType.Table && OrderApiService.CanRequestAccount(selectedOrder);
+        addProductToOrderButton.Visible = OrderApiService.CanEditItems(selectedOrder.Status);
+        cancelOrderButton.Visible = OrderApiService.CanCancel(selectedOrder.Status);
+    }
+
+    private void BuildActiveOrdersPane()
+    {
+        var layout = new TableLayoutPanel
         {
-            OrderStatus.Pending or OrderStatus.InPreparation =>
-                "Orden activa: puedes agregar, modificar o quitar líneas, solicitar cuenta o cancelar. Cocina controla el paso a «Lista para servir».",
-            OrderStatus.Ready =>
-                "La orden está lista en cocina: puedes marcarla como «Servida», ajustar líneas, solicitar cuenta o cancelar.",
-            OrderStatus.Served =>
-                "Orden servida en mesa: puedes agregar o ajustar líneas, solicitar la cuenta para caja o cancelar.",
-            OrderStatus.Paid =>
-                "Orden pagada y cerrada (solo lectura).",
-            OrderStatus.Cancelled =>
-                "Orden cancelada (solo lectura).",
-            OrderStatus.PreOrdered =>
-                "Preorden vinculada a reservación Web (no operativa desde mesero en esta fase).",
-            _ => ""
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        // Barra superior
+        var bar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.Canvas,
+            Margin = new Padding(0, 0, 0, 12)
+        };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var left = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = ThemeColors.Canvas, Margin = Padding.Empty };
+        tableFilterSelect.Margin = new Padding(0, 0, 10, 4);
+        statusFilterSelect.Margin = new Padding(0, 0, 10, 4);
+        refreshOrdersButton.Margin = new Padding(0, 0, 8, 4);
+        left.Controls.Add(tableFilterSelect);
+        left.Controls.Add(statusFilterSelect);
+        left.Controls.Add(refreshOrdersButton);
+
+        goToNewOrderButton.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+        bar.Controls.Add(left, 0, 0);
+        bar.Controls.Add(goToNewOrderButton, 1, 0);
+        layout.Controls.Add(bar, 0, 0);
+
+        // Maestro-detalle de altura completa
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        // Izquierda: Lista de órdenes
+        var listCard = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(14), Margin = new Padding(0, 0, 14, 0) };
+        var listLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        listLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        listLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        listLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        DesktopTheme.ConfigureFillGrid(ordersGrid, "Listado de órdenes");
+        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", HeaderText = "Orden", FillWeight = 15 });
+        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Dest", HeaderText = "Mesa / Tipo", FillWeight = 24 });
+        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 23 });
+        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Total", HeaderText = "Total", FillWeight = 22 });
+        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Time", HeaderText = "Hora", FillWeight = 16 });
+        FitOrderGridHeaders(ordersGrid);
+        listLayout.Controls.Add(ordersGrid, 0, 0);
+
+        var pager = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, BackColor = ThemeColors.Surface, Margin = new Padding(0, 10, 0, 0) };
+        prevPageButton.Margin = new Padding(0, 0, 6, 0);
+        nextPageButton.Margin = new Padding(0, 0, 12, 0);
+        pageStatusLabel.Margin = new Padding(0, 8, 0, 0);
+        pager.Controls.Add(prevPageButton);
+        pager.Controls.Add(nextPageButton);
+        pager.Controls.Add(pageStatusLabel);
+        listLayout.Controls.Add(pager, 0, 1);
+        listCard.Controls.Add(listLayout);
+
+        // Derecha: Detalle de orden
+        var detailCard = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(18) };
+        var detailLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        detailLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        detailLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var detailHeader = DesktopTheme.Stack();
+        detailHeader.Dock = DockStyle.Top;
+        detailHeader.BackColor = ThemeColors.Surface;
+        detailHeader.Margin = new Padding(0, 0, 0, 10);
+        detailHeader.Controls.Add(detailTitleLabel);
+        detailMetaLabel.Margin = new Padding(0, 2, 0, 0);
+        detailHeader.Controls.Add(detailMetaLabel);
+        detailLayout.Controls.Add(detailHeader, 0, 0);
+
+        DesktopTheme.ConfigureFillGrid(detailItemsGrid, "Productos de la orden");
+        detailItemsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Qty", HeaderText = "Cant.", FillWeight = 16 });
+        detailItemsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Product", HeaderText = "Producto", FillWeight = 56 });
+        detailItemsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Sub", HeaderText = "Subtotal", FillWeight = 28 });
+        FitOrderGridHeaders(detailItemsGrid);
+        detailLayout.Controls.Add(detailItemsGrid, 0, 1);
+
+        var totalBand = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.SurfaceAlt,
+            Padding = new Padding(12, 10, 12, 10),
+            Margin = new Padding(0, 12, 0, 12)
+        };
+        totalBand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        totalBand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        totalBand.Controls.Add(new Label { Text = "Total de la orden", Font = ThemeTypography.Strong, ForeColor = ThemeColors.InkSoft, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        detailTotalLabel.Anchor = AnchorStyles.Right;
+        totalBand.Controls.Add(detailTotalLabel, 1, 0);
+        detailLayout.Controls.Add(totalBand, 0, 2);
+
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        markServedButton.Margin = new Padding(0, 0, 8, 6);
+        requestAccountButton.Margin = new Padding(0, 0, 8, 6);
+        addProductToOrderButton.Margin = new Padding(0, 0, 8, 6);
+        cancelOrderButton.Margin = new Padding(0, 0, 8, 6);
+        actions.Controls.Add(markServedButton);
+        actions.Controls.Add(requestAccountButton);
+        actions.Controls.Add(addProductToOrderButton);
+        actions.Controls.Add(cancelOrderButton);
+        detailLayout.Controls.Add(actions, 0, 3);
+
+        detailCard.Controls.Add(detailLayout);
+
+        split.Controls.Add(listCard, 0, 0);
+        split.Controls.Add(detailCard, 1, 0);
+        layout.Controls.Add(split, 0, 1);
+        activeOrdersPane.Controls.Add(layout);
+    }
+
+    private void BuildNewOrderPane()
+    {
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 356));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        split.SizeChanged += (_, _) =>
+        {
+            var desiredRight = split.ClientSize.Width < 760 ? 308 : 356;
+            if (Math.Abs(split.ColumnStyles[1].Width - desiredRight) > 1f)
+                split.ColumnStyles[1].Width = desiredRight;
         };
 
-        var canEdit = OrderApiService.CanEditItems(order.Status);
-        var hasProduct = addLineProductCombo.SelectedItem is ProductComboItem;
+        // Izquierda: Buscador + Categorías + Cuadrícula POS con scroll independiente
+        var catalogSide = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Canvas,
+            Margin = new Padding(0, 0, 14, 0)
+        };
+        catalogSide.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        catalogSide.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        catalogSide.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        catalogSide.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        reloadOrderButton.Enabled = !busy;
-        markServedButton.Enabled = !busy && OrderApiService.CanMarkServed(order.Status);
-        requestAccountButton.Enabled = !busy && OrderApiService.CanRequestAccount(order);
-        cancelOrderButton.Enabled = !busy && OrderApiService.CanCancel(order.Status);
+        productSearchInput.Dock = DockStyle.Top;
+        productSearchInput.Margin = new Padding(0, 0, 0, 10);
+        catalogSide.Controls.Add(productSearchInput, 0, 0);
+        catalogSide.Controls.Add(categoryBar, 0, 1);
+        catalogSide.Controls.Add(productCardsGrid, 0, 2);
 
-        addLineProductCombo.Enabled = addLineQuantity.Enabled = addLineNote.Enabled = !busy && canEdit;
-        addLineButton.Enabled = !busy && canEdit && hasProduct;
+        // Derecha: Ticket del pedido anclado a altura completa con lista scrolleable
+        var cartCard = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(16) };
+        var cartLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Surface,
+            Margin = Padding.Empty
+        };
+        cartLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        cartLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        cartLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        cartLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        SyncSelectedDetailEditor();
+        // Header del ticket
+        var cartTop = DesktopTheme.Stack();
+        cartTop.Dock = DockStyle.Top;
+        cartTop.BackColor = ThemeColors.Surface;
+
+        var titleRow = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Surface, Margin = new Padding(0, 0, 0, 10) };
+        titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        titleRow.Controls.Add(new Label { Text = "Resumen del pedido", Font = ThemeTypography.SectionTitle, ForeColor = ThemeColors.Ink, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        cartCountLabel.Anchor = AnchorStyles.Right;
+        titleRow.Controls.Add(cartCountLabel, 1, 0);
+        cartTop.Controls.Add(titleRow);
+
+        takeAwayToggle.Margin = new Padding(0, 0, 0, 8);
+        cartTop.Controls.Add(takeAwayToggle);
+        reservationContextLabel.Margin = new Padding(0, 0, 0, 6);
+        cartTop.Controls.Add(reservationContextLabel);
+        newOrderTableSelect.Dock = DockStyle.Top;
+        newOrderTableSelect.Margin = new Padding(0, 0, 0, 10);
+        cartTop.Controls.Add(newOrderTableSelect);
+        cartTop.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = ThemeColors.Line, Margin = Padding.Empty });
+        cartLayout.Controls.Add(cartTop, 0, 0);
+
+        // Lista de artículos con scroll independiente
+        cartListPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        cartScrollHost.SizeChanged += (_, _) =>
+        {
+            var maxW = Math.Max(140, cartScrollHost.ClientSize.Width - 20);
+            cartEmptyLabel.MaximumSize = new Size(maxW, 0);
+        };
+        cartScrollHost.ContentControls.Add(cartListPanel);
+        cartScrollHost.ContentControls.Add(cartEmptyLabel);
+        cartLayout.Controls.Add(cartScrollHost, 0, 1);
+
+        // Footer fijo: Notas + Total + CTA
+        var cartFooter = DesktopTheme.Stack();
+        cartFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        cartFooter.Dock = DockStyle.Fill;
+        cartFooter.BackColor = ThemeColors.Surface;
+
+        cartFooter.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = ThemeColors.Line, Margin = new Padding(0, 4, 0, 10) });
+        newOrderNotes.Dock = DockStyle.Top;
+        newOrderNotes.Margin = new Padding(0, 0, 0, 10);
+        cartFooter.Controls.Add(newOrderNotes);
+
+        var totalBand = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.SurfaceAlt,
+            Padding = new Padding(12, 10, 12, 10),
+            Margin = new Padding(0, 0, 0, 12)
+        };
+        totalBand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        totalBand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        totalBand.Controls.Add(new Label { Text = "Total", Font = ThemeTypography.Strong, ForeColor = ThemeColors.InkSoft, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        cartTotalLabel.Anchor = AnchorStyles.Right;
+        totalBand.Controls.Add(cartTotalLabel, 1, 0);
+        cartFooter.Controls.Add(totalBand);
+
+        var cartActions = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        cartActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        cartActions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        submitOrderButton.Dock = DockStyle.Fill;
+        submitOrderButton.Margin = new Padding(0, 0, 8, 0);
+        clearCartButton.Margin = Padding.Empty;
+        cartActions.Controls.Add(submitOrderButton, 0, 0);
+        cartActions.Controls.Add(clearCartButton, 1, 0);
+        cartFooter.Controls.Add(cartActions);
+
+        verifyUncertainButton.Dock = DockStyle.Top;
+        verifyUncertainButton.Margin = new Padding(0, 8, 0, 0);
+        cartFooter.Controls.Add(verifyUncertainButton);
+
+        cartLayout.Controls.Add(cartFooter, 0, 2);
+        cartCard.Controls.Add(cartLayout);
+
+        split.Controls.Add(catalogSide, 0, 0);
+        split.Controls.Add(cartCard, 1, 0);
+        newOrderPane.Controls.Add(split);
     }
 
     private void SetBusy(bool busy)
     {
-        reloadCatalogButton.Enabled = newOrderProductCombo.Enabled =
-            newOrderQuantity.Enabled = newOrderItemNote.Enabled = newOrderNotes.Enabled =
-            draftGrid.Enabled = tableFilterCombo.Enabled = statusFilterCombo.Enabled =
-            orderIdFilter.Enabled = dateRangeToggle.Enabled = searchOrdersButton.Enabled =
-            clearFiltersButton.Enabled = ordersGrid.Enabled = detailsGrid.Enabled = !busy;
-
-        startDatePicker.Enabled = endDatePicker.Enabled = !busy && dateRangeToggle.Checked;
-        prevPageButton.Enabled = !busy && currentPage > 1;
-        nextPageButton.Enabled = !busy && currentPage < totalPages;
-        progress.Visible = busy;
+        refreshOrdersButton.Enabled = goToNewOrderButton.Enabled = ordersGrid.Enabled =
+            tableFilterSelect.Enabled = statusFilterSelect.Enabled =
+            submitOrderButton.Enabled = clearCartButton.Enabled = !busy;
+        newOrderTableSelect.Enabled = !busy && !takeAwayToggle.Checked && !draftReservationId.HasValue;
         UseWaitCursor = busy;
-
-        UpdateDraftActionStates();
-        UpdateSelectedOrderView();
     }
 
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private sealed class DraftLine
+    private static void FitOrderGridHeaders(DataGridView grid)
     {
-        public required long ProductId { get; init; }
-        public required string ProductName { get; init; }
-        public required decimal UnitPrice { get; init; }
-        public int Quantity { get; set; }
-        public string? Note { get; init; }
+        var header = grid.ColumnHeadersDefaultCellStyle;
+        header.Padding = new Padding(6);
+        foreach (DataGridViewColumn column in grid.Columns)
+        {
+            var textWidth = TextRenderer.MeasureText(column.HeaderText, header.Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+            // Keep space for the border and native sort glyph as columns shrink.
+            column.MinimumWidth = textWidth + ThemeMetrics.Scale(30, grid.DeviceDpi);
+        }
     }
 
-    private sealed record TableComboItem(TableDto Table, string Label)
+    private sealed class DraftLine(ProductDto product, int quantity, string note)
     {
-        public override string ToString() => Label;
+        internal ProductDto Product { get; } = product;
+        internal int Quantity { get; set; } = quantity;
+        internal string Note { get; set; } = note;
     }
 
-    private sealed record TableFilterItem(long? TableId, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
-    private sealed record StatusFilterItem(OrderStatus? Status, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
-    private sealed record ProductComboItem(ProductDto Product, string Label)
-    {
-        public override string ToString() => Label;
-    }
+    private sealed record StatusFilterItem(OrderStatus? Status, string Label) { public override string ToString() => Label; }
+    private sealed record TableFilterItem(long? TableId, string Label) { public override string ToString() => Label; }
+    private sealed record TableItem(TableDto Table, string Label) { public override string ToString() => Label; }
+    private sealed record ProductComboItem(ProductDto Product, string Label) { public override string ToString() => Label; }
 }

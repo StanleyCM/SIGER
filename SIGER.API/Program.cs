@@ -1,7 +1,11 @@
 using SIGER.API.Extensions;
+using SIGER.Application.Base;
 using SIGER.Infrastructure.DependencyInjection;
 
 var builder = WebApplication.CreateBuilder(args);
+if (builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+    builder.WebHost.UseUrls(SigerApiDefaults.LocalUrl);
+
 builder.Host.UseDefaultServiceProvider(options =>
 {
     options.ValidateScopes = true;

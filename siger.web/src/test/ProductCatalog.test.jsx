@@ -79,6 +79,8 @@ describe('Catálogo agrupado y cantidades de preorden', () => {
     await user.click(categoryNav.getByRole('button', { name: 'Todas' }))
     await screen.findByRole('heading', { name: 'Bruschetta de tomate' })
     expect(screen.getAllByRole('article')).toHaveLength(7)
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/categories'))).toHaveLength(1)
+    expect(fetch.mock.calls.filter(([url]) => url.includes('/products?'))).toHaveLength(3)
   })
 
   it('agrega, aumenta, disminuye y elimina desde la card manteniendo el resumen sincronizado', async () => {

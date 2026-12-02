@@ -8,10 +8,27 @@ namespace SIGER.Application.Services;
 public class ReportService : IReportService
 {
     private readonly IReportRepository _reportRepository;
+    private readonly TimeProvider _clock;
 
-    public ReportService(IReportRepository reportRepository)
+    public ReportService(IReportRepository reportRepository, TimeProvider? clock = null)
     {
         _reportRepository = reportRepository;
+        _clock = clock ?? TimeProvider.System;
+    }
+
+    public async Task<Result<DashboardSummaryDto>> GetDashboardAsync(int periodDays, CancellationToken cancellationToken = default)
+    {
+        if (periodDays is not (1 or 7 or 30))
+            return Result<DashboardSummaryDto>.Failure("Dashboard period must be 1, 7 or 30 days.");
+
+        var now = _clock.GetUtcNow();
+        var today = GuestReservationSchedule.Today(now).ToDateTime(TimeOnly.MinValue);
+        DateTimeOffset StartOfDay(DateTime day) =>
+            new DateTimeOffset(day, GuestReservationSchedule.Zone.GetUtcOffset(day)).ToUniversalTime();
+
+        var summary = await _reportRepository.GetDashboardAsync(now, StartOfDay(today), StartOfDay(today.AddDays(1)),
+            StartOfDay(today.AddDays(1 - periodDays)), cancellationToken);
+        return Result<DashboardSummaryDto>.Success(summary);
     }
 
     public async Task<Result<SalesReportDto>> GetSalesReportAsync(DateTimeOffset startDate, DateTimeOffset endDate, CancellationToken cancellationToken = default, int productLimit = 10)

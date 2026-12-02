@@ -13,9 +13,17 @@
         /// <param name="disposing">true if managed resources should be disposed; otherwise, false.</param>
         protected override void Dispose(bool disposing)
         {
-            if (disposing && (components != null))
+            if (disposing && !IsDisposed)
             {
-                components.Dispose();
+                StopOperationalRead();
+                moduleRead?.Cancel();
+                moduleRead?.Dispose();
+                moduleRead = null;
+                foreach (var view in AllViews())
+                    if (view.Parent is null)
+                        view.Dispose();
+                operationalTimer.Dispose();
+                components?.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -30,10 +38,11 @@
         {
             components = new System.ComponentModel.Container();
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(1110, 660);
-            MinimumSize = new Size(810, 545);
+            ClientSize = new Size(1280, 780);
+            MinimumSize = new Size(960, 620);
             StartPosition = FormStartPosition.CenterScreen;
-            Font = SIGER.Desktop.Controls.DesktopTheme.Body;
+            Font = SIGER.Desktop.DesignSystem.ThemeTypography.Body;
+            BackColor = SIGER.Desktop.DesignSystem.ThemeColors.Canvas;
             Text = "SIGER Desktop | Superior Kitchen Essentials";
         }
 

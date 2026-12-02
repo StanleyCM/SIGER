@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SIGER.Application.Base;
 using SIGER.Application.Interfaces.Repositories;
+using SIGER.Application.Services;
 using SIGER.Domain.Entities;
 using SIGER.Domain.Enums;
 using SIGER.Infrastructure.Persistence;
@@ -30,13 +31,37 @@ public class ReservationRepository : IReservationRepository
     }
 
     public Task<bool> HasOverlapAsync(long tableId, DateTimeOffset start, DateTimeOffset end, long? excludingId = null, CancellationToken cancellationToken = default)
-        => _context.Reservations.AnyAsync(reservation => reservation.TableId == tableId &&
-            (!excludingId.HasValue || reservation.Id != excludingId.Value) &&
-            (reservation.Status == ReservationStatus.Pending || reservation.Status == ReservationStatus.Confirmed ||
-                reservation.Status == ReservationStatus.Completed) &&
+        => BlockingReservations(excludingId).AnyAsync(reservation => reservation.TableId == tableId &&
             (reservation.ReservationDateTime < end ||
                 (reservation.Status == ReservationStatus.Completed && reservation.UpdatedAt < end)) &&
-            reservation.ReservationDateTime.AddHours(2) > start, cancellationToken);
+            reservation.ReservationDateTime.AddHours(ReservationService.ArrivalDurationHours) > start, cancellationToken);
+
+    public async Task<IReadOnlyList<(long TableId, DateTimeOffset Start, DateTimeOffset End)>> GetBlockingIntervalsAsync(
+        IReadOnlyCollection<long> tableIds, DateTimeOffset start, DateTimeOffset end, long? excludingId,
+        CancellationToken cancellationToken = default)
+    {
+        var earliest = start.AddHours(-ReservationService.ArrivalDurationHours);
+        var ids = tableIds.ToArray();
+        var reservations = await BlockingReservations(excludingId)
+            .Where(reservation => ids.Contains(reservation.TableId) && reservation.ReservationDateTime > earliest &&
+                (reservation.ReservationDateTime < end ||
+                    (reservation.Status == ReservationStatus.Completed && reservation.UpdatedAt < end)))
+            .Select(reservation => new
+            {
+                reservation.TableId,
+                Start = reservation.Status == ReservationStatus.Completed && reservation.UpdatedAt < reservation.ReservationDateTime
+                    ? reservation.UpdatedAt : reservation.ReservationDateTime,
+                End = reservation.ReservationDateTime.AddHours(ReservationService.ArrivalDurationHours)
+            })
+            .ToArrayAsync(cancellationToken);
+
+        return reservations.Select(reservation => (reservation.TableId, reservation.Start, reservation.End)).ToArray();
+    }
+
+    private IQueryable<Reservation> BlockingReservations(long? excludingId) =>
+        _context.Reservations.Where(reservation => (!excludingId.HasValue || reservation.Id != excludingId.Value) &&
+            (reservation.Status == ReservationStatus.Pending || reservation.Status == ReservationStatus.Confirmed ||
+                reservation.Status == ReservationStatus.Completed));
 
     public Task<bool> HasReceivedPartyAsync(long tableId, DateTimeOffset now, CancellationToken cancellationToken = default)
         => ReceivedPartiesWithoutOrder(_context, now).AnyAsync(reservation => reservation.TableId == tableId, cancellationToken);
@@ -53,12 +78,14 @@ public class ReservationRepository : IReservationRepository
         long? userId = null,
         long? tableId = null,
         ReservationStatus? status = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTimeOffset? startDate = null)
     {
         var query = _context.Reservations.AsNoTracking().Include(reservation => reservation.User).Include(reservation => reservation.Table).AsQueryable();
         if (userId.HasValue) query = query.Where(reservation => reservation.UserId == userId.Value);
         if (tableId.HasValue) query = query.Where(reservation => reservation.TableId == tableId.Value);
         if (status.HasValue) query = query.Where(reservation => reservation.Status == status.Value);
+        if (startDate.HasValue) query = query.Where(reservation => reservation.ReservationDateTime >= startDate.Value);
         var totalCount = await query.CountAsync(cancellationToken);
         var items = await query.OrderBy(reservation => reservation.ReservationDateTime).ThenBy(reservation => reservation.Id)
             .Skip((pageNumber - 1) * pageSize).Take(pageSize).ToArrayAsync(cancellationToken);

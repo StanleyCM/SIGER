@@ -2,8 +2,6 @@ using Moq;
 using SIGER.Application.DTOs.Reservations;
 using SIGER.Application.Exceptions;
 using SIGER.Application.Services;
-using SIGER.Domain.Entities;
-using SIGER.Domain.Enums;
 
 namespace SIGER.Tests.Application;
 
@@ -19,26 +17,30 @@ public class ReservationAvailabilityTests
     { Date = new DateOnly(2026, 10, day), NumberOfPeople = people };
 
     [Fact]
-    public async Task Available_slots_use_Dominican_offset_and_read_only_shared_two_hour_checks()
+    public async Task Available_slots_use_Dominican_offset_and_one_read_only_window()
     {
-        var g = new GuestFixture(); var starts = new List<DateTimeOffset>();
-        g.F.Reservations.Setup(x => x.HasOverlapAsync(4, It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((long _, DateTimeOffset start, DateTimeOffset end, long? _, CancellationToken _) =>
-            { Assert.Equal(TimeSpan.Zero, start.Offset); Assert.Equal(TimeSpan.FromHours(2), end - start); starts.Add(start); return false; });
+        var g = new GuestFixture();
         var result = await Service(g).GetAvailabilityAsync(Request());
         Assert.True(result.IsSuccess); Assert.Equal(13, result.Value!.Count); Assert.All(result.Value, s => Assert.True(s.Available));
-        Assert.Equal(DateTimeOffset.Parse("2026-10-06T16:00:00Z"), starts[0]);
+        g.F.Reservations.Verify(x => x.GetBlockingIntervalsAsync(It.Is<IReadOnlyCollection<long>>(ids => ids.SequenceEqual(new[] { 4L })),
+            It.Is<DateTimeOffset>(start => start.Offset == TimeSpan.Zero && start == DateTimeOffset.Parse("2026-10-06T16:00:00Z")),
+            It.Is<DateTimeOffset>(end => end.Offset == TimeSpan.Zero && end == DateTimeOffset.Parse("2026-10-07T03:30:00Z")),
+            null, It.IsAny<CancellationToken>()), Times.Once);
         Assert.Equal("12:00", result.Value[0].Time); Assert.Equal("21:30", result.Value[^1].Time);
         g.F.NoSave(); g.F.Tables.Verify(x => x.GetByIdForUpdateAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
-        g.F.Tables.Verify(x => x.GetByIdAsync(4, It.IsAny<CancellationToken>()), Times.Once);
+        g.F.Tables.Verify(x => x.GetByIdAsync(4, It.IsAny<CancellationToken>()), Times.Never);
+        g.F.Reservations.Verify(x => x.HasOverlapAsync(It.IsAny<long>(), It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(),
+            It.IsAny<long?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
     public async Task People_date_and_past_slots_change_availability()
     {
         var g = new GuestFixture(); var service = Service(g);
-        g.F.Reservations.Setup(x => x.HasOverlapAsync(4, It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((long _, DateTimeOffset start, DateTimeOffset _, long? _, CancellationToken _) => start.ToOffset(TimeSpan.FromHours(-4)).Day == 6);
+        g.F.Tables.Setup(x => x.GetReservationCandidateIdsAsync(5, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        g.F.Reservations.Setup(x => x.GetBlockingIntervalsAsync(It.IsAny<IReadOnlyCollection<long>>(),
+                DateTimeOffset.Parse("2026-10-06T16:00:00Z"), It.IsAny<DateTimeOffset>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([(4L, DateTimeOffset.Parse("2026-10-06T16:00:00Z"), DateTimeOffset.Parse("2026-10-07T03:30:00Z"))]);
         Assert.All((await service.GetAvailabilityAsync(Request())).Value!, s => Assert.False(s.Available));
         Assert.All((await service.GetAvailabilityAsync(Request(day: 7))).Value!, s => Assert.True(s.Available));
         Assert.All((await service.GetAvailabilityAsync(Request(people: 5, day: 7))).Value!, s => Assert.False(s.Available));
@@ -55,7 +57,8 @@ public class ReservationAvailabilityTests
         await Assert.ThrowsAsync<UnauthorizedException>(() => Service(g).GetAvailabilityAsync(request));
         await Assert.ThrowsAsync<UnauthorizedException>(() => Service(g).GetAvailabilityAsync(request, "wrong"));
         Assert.True((await Service(g).GetAvailabilityAsync(request, g.Credential)).IsSuccess);
-        g.F.Reservations.Verify(x => x.HasOverlapAsync(4, It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), 10, It.IsAny<CancellationToken>()), Times.Exactly(13));
+        g.F.Reservations.Verify(x => x.GetBlockingIntervalsAsync(It.IsAny<IReadOnlyCollection<long>>(),
+            It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), 10, It.IsAny<CancellationToken>()), Times.Once);
         g.F.NoSave();
     }
 

@@ -1,51 +1,41 @@
-using System.Globalization;
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Orders;
 using SIGER.Application.DTOs.Payments;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Services;
 using SIGER.Domain.Enums;
 
 namespace SIGER.Desktop.Forms.Cashier;
 
+/// <summary>
+/// Historial de pagos y estado de cobro de órdenes (usado en Finanzas del Admin y pestaña Historial del Cajero).
+/// </summary>
 internal sealed class PaymentsForm : UserControl
 {
     private const int DefaultPageSize = 20;
-
     private readonly OrderApiService orders;
     private readonly PaymentApiService payments;
 
-    // Filter & pager controls
-    private readonly ComboBox statusFilterCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
-    private readonly NumericUpDown orderIdFilter = new() { Minimum = 0, Maximum = 9999999, Value = 0, Width = 100 };
-    private readonly Button searchButton = DesktopTheme.Button("&Buscar / Actualizar", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button clearFiltersButton = DesktopTheme.Button("Limpiar filtros", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button prevPageButton = DesktopTheme.Button("◀ Anterior", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button nextPageButton = DesktopTheme.Button("Siguiente ▶", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label pageStatusLabel = DesktopTheme.Label("Página 1 de 1", DesktopTheme.Small, DesktopTheme.Muted);
+    private readonly SigerSelect statusFilterSelect = new() { AccessibleName = "Filtrar por estado", Width = 190, Height = 38 };
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary) { LeadingIcon = SigerIcon.Refresh, Height = 38, MinimumSize = new Size(118, 38) };
+    private readonly SigerButton inspectPaymentButton = new("Ver detalle de pago", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(154, 38), Enabled = false };
+    private readonly SigerButton openCheckoutButton = new("Ir a cobrar", SigerButtonVariant.Primary) { Height = 38, MinimumSize = new Size(116, 38), Visible = false };
 
-    // Feedback & progress
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
-
-    // Orders grid
-    private readonly DataGridView ordersGrid = new();
-
-    // Selected order & payment detail card
-    private readonly Label selectedOrderTitle = DesktopTheme.Label("Selecciona una orden del listado", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly Label selectedOrderMeta = DesktopTheme.Label("", DesktopTheme.Strong, DesktopTheme.Muted);
-    private readonly Label paymentSummaryLabel = DesktopTheme.Label("", DesktopTheme.Body, DesktopTheme.Ink);
-    private readonly Label operationalHintLabel = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Muted);
-    private readonly Button verifyOrderPaymentButton = DesktopTheme.Button("&Consultar orden y pago en servidor", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button openCheckoutButton = DesktopTheme.Button("&Ir a Cobros con esta orden", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
+    private readonly SigerBanner feedback = new();
+    private readonly DataGridView grid = new();
+    private readonly SigerSkeletonOverlay gridSkeleton = new(SigerSkeletonLayout.TableGrid, rowCount: 6);
+    private bool hasLoaded;
+    private readonly SigerButton prevPageButton = new("Anterior", SigerButtonVariant.Secondary) { ButtonSize = SigerButtonSize.Compact, MinimumSize = new Size(84, 32) };
+    private readonly SigerButton nextPageButton = new("Siguiente", SigerButtonVariant.Secondary) { ButtonSize = SigerButtonSize.Compact, MinimumSize = new Size(84, 32) };
+    private readonly Label pageStatusLabel = new() { Text = "Página 1 de 1", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true };
 
     private readonly Dictionary<long, PaymentDto?> knownPayments = [];
     private IReadOnlyList<OrderDto> currentOrders = [];
     private OrderDto? selectedOrder;
-    private PaymentDto? selectedPayment;
     private int currentPage = 1;
     private int totalPages = 1;
-    private int totalOrdersCount;
+    private int totalCount;
     private bool suppressSelectionChanged;
     private CancellationTokenSource? pendingOperation;
 
@@ -56,51 +46,59 @@ internal sealed class PaymentsForm : UserControl
         this.orders = orders;
         this.payments = payments;
 
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        PopulateStatusFilter();
+        statusFilterSelect.SetItems(new object[]
+        {
+            new StatusFilterItem(null, "Todos los estados"),
+            new StatusFilterItem(OrderStatus.Paid, "Pagadas"),
+            new StatusFilterItem(OrderStatus.Served, "Servidas"),
+            new StatusFilterItem(OrderStatus.Ready, "Listas")
+        }, 0);
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildFilterCard());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Consulta de órdenes y pagos en curso"));
-        root.Controls.Add(BuildOrdersCard());
-        root.Controls.Add(BuildDetailCard());
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        root.Controls.Add(BuildToolbar(), 0, 0);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 1);
+
+        root.Controls.Add(BuildGridCard(), 0, 2);
         Controls.Add(root);
 
-        searchButton.Click += async (_, _) => await RefreshOrdersAsync(1, selectedOrder?.Id);
-        clearFiltersButton.Click += async (_, _) => await ClearFiltersAsync();
-        prevPageButton.Click += async (_, _) =>
-        {
-            if (currentPage > 1) await RefreshOrdersAsync(currentPage - 1, null);
-        };
-        nextPageButton.Click += async (_, _) =>
-        {
-            if (currentPage < totalPages) await RefreshOrdersAsync(currentPage + 1, null);
-        };
-        verifyOrderPaymentButton.Click += async (_, _) => await InspectSelectedOrderAndPaymentAsync();
+        refreshButton.Click += async (_, _) => await RefreshOrdersAsync(1, selectedOrder?.Id);
+        statusFilterSelect.SelectedIndexChanged += async (_, _) => { if (IsHandleCreated) await RefreshOrdersAsync(1, null); };
+        prevPageButton.Click += async (_, _) => { if (currentPage > 1) await RefreshOrdersAsync(currentPage - 1, null); };
+        nextPageButton.Click += async (_, _) => { if (currentPage < totalPages) await RefreshOrdersAsync(currentPage + 1, null); };
+        inspectPaymentButton.Click += async (_, _) => await InspectSelectedPaymentAsync();
         openCheckoutButton.Click += (_, _) =>
         {
-            if (selectedOrder is { } order && PaymentApiService.CanProcessPayment(order, selectedPayment))
+            if (selectedOrder is { } order)
                 OpenCheckoutRequested?.Invoke(this, order);
         };
 
-        ordersGrid.SelectionChanged += async (_, _) =>
+        grid.SelectionChanged += (_, _) =>
         {
             if (suppressSelectionChanged) return;
-            selectedOrder = ordersGrid.CurrentRow?.Tag as OrderDto;
-            selectedPayment = selectedOrder is not null && knownPayments.TryGetValue(selectedOrder.Id, out var cached) ? cached : null;
-            UpdateDetailPanel();
-            if (selectedOrder is { } current && !knownPayments.ContainsKey(current.Id))
-                await InspectSelectedOrderAndPaymentAsync(silentSuccess: true);
+            selectedOrder = grid.CurrentRow?.Tag as OrderDto;
+            UpdateButtons();
         };
-
-        UpdateDetailPanel();
     }
 
     protected override void Dispose(bool disposing)
@@ -113,52 +111,48 @@ internal sealed class PaymentsForm : UserControl
         base.Dispose(disposing);
     }
 
-    internal async Task RefreshOrdersAsync(int pageNumber = 1, long? preferredOrderId = null)
+    internal void RecordKnownPayment(OrderDto order, PaymentDto payment)
+    {
+        knownPayments[order.Id] = payment;
+        _ = RefreshOrdersAsync(currentPage, order.Id);
+    }
+
+    internal async Task RefreshOrdersAsync(int pageNumber, long? preferredOrderId = null)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!hasLoaded && grid.Parent is { } host)
+            SigerSkeletonOverlay.ToggleOverlay(host, grid, gridSkeleton, true);
 
         try
         {
-            var status = (statusFilterCombo.SelectedItem as StatusFilterItem)?.Status;
-            var orderIdVal = (long)orderIdFilter.Value;
-            var filter = new OrderQueryFilter(
-                PageNumber: pageNumber,
-                PageSize: DefaultPageSize,
-                Status: status,
-                OrderId: orderIdVal > 0 ? orderIdVal : null);
-
-            var page = await orders.GetPagedAsync(filter, cts.Token);
+            var status = (statusFilterSelect.SelectedItem as StatusFilterItem)?.Status;
+            var page = await orders.GetPagedAsync(new OrderQueryFilter(pageNumber, DefaultPageSize, Status: status), cts.Token);
             if (cts.IsCancellationRequested || IsDisposed) return;
 
+            hasLoaded = true;
+            if (grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
             currentOrders = page.Items.ToArray();
             currentPage = page.PageNumber;
             totalPages = Math.Max(1, page.TotalPages);
-            totalOrdersCount = page.TotalCount;
+            totalCount = page.TotalCount;
 
-            var targetId = preferredOrderId ?? selectedOrder?.Id ?? currentOrders.FirstOrDefault()?.Id;
-            BindOrdersGrid(targetId);
-
-            if (selectedOrder is { } active)
-            {
-                var payment = await payments.TryGetByOrderIdAsync(active.Id, cts.Token);
-                if (!cts.IsCancellationRequested && !IsDisposed)
-                {
-                    knownPayments[active.Id] = payment;
-                    selectedPayment = payment;
-                    UpdateRowPaymentCell(active.Id, payment);
-                    UpdateDetailPanel();
-                }
-            }
+            BindGrid(preferredOrderId);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && !hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+        }
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (!hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -167,63 +161,38 @@ internal sealed class PaymentsForm : UserControl
         }
     }
 
-    internal void RecordKnownPayment(OrderDto? order, PaymentDto payment)
+    private async Task InspectSelectedPaymentAsync()
     {
-        knownPayments[payment.OrderId] = payment;
-        if (order is not null)
-        {
-            var list = currentOrders.ToList();
-            var idx = list.FindIndex(o => o.Id == order.Id);
-            if (idx >= 0) list[idx] = order;
-            currentOrders = list;
-        }
-        if (selectedOrder?.Id == payment.OrderId)
-        {
-            if (order is not null) selectedOrder = order;
-            selectedPayment = payment;
-        }
-        BindOrdersGrid(selectedOrder?.Id);
-    }
-
-    private async Task InspectSelectedOrderAndPaymentAsync(bool silentSuccess = false)
-    {
-        if (pendingOperation is not null || selectedOrder is not { } current) return;
-        using var cts = new CancellationTokenSource();
+        if (pendingOperation is not null || selectedOrder is not { } order) return;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        if (!silentSuccess) ShowFeedback("", isError: false);
+        feedback.Clear();
 
         try
         {
-            var refreshedOrder = await orders.GetByIdAsync(current.Id, cts.Token);
-            var payment = await payments.TryGetByOrderIdAsync(current.Id, cts.Token);
+            var payment = await payments.TryGetByOrderIdAsync(order.Id, cts.Token);
             if (cts.IsCancellationRequested || IsDisposed) return;
+            knownPayments[order.Id] = payment;
 
-            knownPayments[refreshedOrder.Id] = payment;
-            selectedOrder = refreshedOrder;
-            selectedPayment = payment;
-
-            var list = currentOrders.ToList();
-            var idx = list.FindIndex(o => o.Id == refreshedOrder.Id);
-            if (idx >= 0) list[idx] = refreshedOrder;
-            currentOrders = list;
-
-            BindOrdersGrid(refreshedOrder.Id);
-            if (!silentSuccess)
+            if (payment is null)
             {
-                var paymentInfo = payment is null
-                    ? "sin pago registrado"
-                    : $"Pago #{payment.Id} ({PaymentApiService.FormatMethod(payment.Method)}, {PaymentApiService.FormatStatus(payment.Status)})";
-                ShowFeedback(
-                    $"Orden #{refreshedOrder.Id} verificada: {OrderApiService.FormatStatus(refreshedOrder.Status)}, Total {refreshedOrder.Total:C2}, {paymentInfo}.",
-                    isError: false);
+                feedback.ShowMessage($"La orden #{order.Id} aún no tiene un pago registrado.", SigerBannerTone.Info);
             }
+            else
+            {
+                var refText = string.IsNullOrWhiteSpace(payment.Reference) ? "" : $" · Ref: {payment.Reference}";
+                feedback.ShowMessage(
+                    $"Pago #{payment.Id} · {DesktopFormat.Money(payment.Amount)} · {PaymentApiService.FormatMethod(payment.Method)} · {DesktopFormat.DateTimeShort(payment.PaymentDate)}{refText}",
+                    SigerBannerTone.Success);
+            }
+            UpdateButtons();
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
         }
         finally
         {
@@ -232,272 +201,121 @@ internal sealed class PaymentsForm : UserControl
         }
     }
 
-    private async Task ClearFiltersAsync()
-    {
-        if (statusFilterCombo.Items.Count > 0) statusFilterCombo.SelectedIndex = 0;
-        orderIdFilter.Value = 0;
-        await RefreshOrdersAsync(1, null);
-    }
-
-    private Control BuildFilterCard()
-    {
-        var bar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
-            Margin = new Padding(0, 0, 0, 12)
-        };
-
-        statusFilterCombo.AccessibleName = "Filtrar órdenes por estado";
-        orderIdFilter.AccessibleName = "Buscar orden por identificador";
-
-        bar.Controls.Add(LabeledField("Estado de orden", statusFilterCombo));
-        bar.Controls.Add(LabeledField("ID de orden (0=todas)", orderIdFilter));
-        searchButton.Margin = new Padding(4, 22, 8, 0);
-        clearFiltersButton.Margin = new Padding(0, 22, 0, 0);
-        bar.Controls.Add(searchButton);
-        bar.Controls.Add(clearFiltersButton);
-        return bar;
-    }
-
-    private Control BuildOrdersCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
-
-        var heading = DesktopTheme.Label("1. Órdenes y estado de pago", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
-
-        DesktopTheme.ConfigureGrid(ordersGrid, "Listado de órdenes para caja", 205);
-
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "OrderId", HeaderText = "ID Orden", FillWeight = 12 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Table", HeaderText = "Mesa", FillWeight = 14 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Date", HeaderText = "Fecha", FillWeight = 20 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 16 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Total", HeaderText = "Total Servidor", FillWeight = 15 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Account", HeaderText = "Cuenta", FillWeight = 14 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Payment", HeaderText = "Pago registrado", FillWeight = 24 });
-
-        card.Controls.Add(ordersGrid);
-
-        var pagerBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 10, 0, 0)
-        };
-        prevPageButton.Margin = new Padding(0, 0, 8, 0);
-        nextPageButton.Margin = new Padding(0, 0, 14, 0);
-        pageStatusLabel.Margin = new Padding(0, 10, 0, 0);
-        pagerBar.Controls.Add(prevPageButton);
-        pagerBar.Controls.Add(nextPageButton);
-        pagerBar.Controls.Add(pageStatusLabel);
-        card.Controls.Add(pagerBar);
-
-        return card;
-    }
-
-    private Control BuildDetailCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        selectedOrderTitle.Margin = new Padding(0, 0, 0, 4);
-        selectedOrderMeta.Margin = new Padding(0, 0, 0, 8);
-        paymentSummaryLabel.MaximumSize = new Size(880, 0);
-        paymentSummaryLabel.Margin = new Padding(0, 0, 0, 8);
-        operationalHintLabel.MaximumSize = new Size(880, 0);
-        operationalHintLabel.Margin = new Padding(0, 0, 0, 14);
-
-        card.Controls.Add(selectedOrderTitle);
-        card.Controls.Add(selectedOrderMeta);
-        card.Controls.Add(paymentSummaryLabel);
-        card.Controls.Add(operationalHintLabel);
-
-        var actionsBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = Padding.Empty
-        };
-        verifyOrderPaymentButton.Margin = new Padding(0, 0, 10, 6);
-        openCheckoutButton.Margin = new Padding(0, 0, 0, 6);
-        actionsBar.Controls.Add(verifyOrderPaymentButton);
-        actionsBar.Controls.Add(openCheckoutButton);
-        card.Controls.Add(actionsBar);
-
-        return card;
-    }
-
-    private static Control LabeledField(string caption, Control input) =>
-        DesktopTheme.LabeledField(caption, input);
-
-    private void PopulateStatusFilter()
-    {
-        statusFilterCombo.Items.Clear();
-        statusFilterCombo.Items.Add(new StatusFilterItem(null, "Todos los estados"));
-        foreach (var status in Enum.GetValues<OrderStatus>())
-            statusFilterCombo.Items.Add(new StatusFilterItem(status, OrderApiService.FormatStatus(status)));
-        statusFilterCombo.SelectedIndex = 0;
-    }
-
-    private void BindOrdersGrid(long? preferredOrderId)
+    private void BindGrid(long? preferredOrderId)
     {
         suppressSelectionChanged = true;
         try
         {
-            ordersGrid.Rows.Clear();
-            int selectedIndex = -1;
+            grid.Rows.Clear();
+            var sel = -1;
             for (var i = 0; i < currentOrders.Count; i++)
             {
-                var order = currentOrders[i];
-                var tableText = order.TableNumber.HasValue
-                    ? $"Mesa #{order.TableNumber.Value:00}"
-                    : order.TableId.HasValue ? $"Mesa #{order.TableId.Value}" : "Para llevar";
-                knownPayments.TryGetValue(order.Id, out var knownPayment);
-                var paymentText = FormatRowPaymentCell(order, knownPayment);
+                var o = currentOrders[i];
+                var dest = o.Type == OrderType.TakeAway ? "Para llevar" : o.TableNumber.HasValue ? $"Mesa {o.TableNumber.Value:00}" : "Salón";
+                var methodText = knownPayments.TryGetValue(o.Id, out var pay) && pay is not null
+                    ? PaymentApiService.FormatMethod(pay.Method)
+                    : o.Status == OrderStatus.Paid ? "Pagada" : "—";
 
-                var rowIndex = ordersGrid.Rows.Add(
-                    $"#{order.Id}",
-                    tableText,
-                    order.OrderDateTime.ToLocalTime().ToString("g", CultureInfo.CurrentCulture),
-                    OrderApiService.FormatStatus(order.Status),
-                    order.Total.ToString("C2", CultureInfo.CurrentCulture),
-                    order.AccountRequested ? "Solicitada" : "No solicitada",
-                    paymentText);
-                ordersGrid.Rows[rowIndex].Tag = order;
-                if (preferredOrderId.HasValue && order.Id == preferredOrderId.Value)
-                    selectedIndex = rowIndex;
+                var idx = grid.Rows.Add(
+                    $"#{o.Id}",
+                    dest,
+                    OrderApiService.FormatStatus(o.Status),
+                    DesktopFormat.Money(o.Total),
+                    methodText,
+                    DesktopFormat.DateTimeShort(o.OrderDateTime));
+                grid.Rows[idx].Tag = o;
+                if (preferredOrderId.HasValue && o.Id == preferredOrderId.Value) sel = idx;
             }
-
-            if (selectedIndex < 0 && currentOrders.Count > 0)
-                selectedIndex = 0;
-
-            if (selectedIndex >= 0)
-            {
-                ordersGrid.ClearSelection();
-                ordersGrid.Rows[selectedIndex].Selected = true;
-                ordersGrid.CurrentCell = ordersGrid.Rows[selectedIndex].Cells[0];
-                selectedOrder = currentOrders[selectedIndex];
-                knownPayments.TryGetValue(selectedOrder.Id, out selectedPayment);
-            }
-            else
-            {
-                selectedOrder = null;
-                selectedPayment = null;
-            }
+            if (sel >= 0) { grid.Rows[sel].Selected = true; selectedOrder = currentOrders[sel]; }
+            else if (currentOrders.Count > 0) { grid.Rows[0].Selected = true; selectedOrder = currentOrders[0]; }
+            else selectedOrder = null;
         }
         finally
         {
             suppressSelectionChanged = false;
         }
 
-        pageStatusLabel.Text = $"Página {currentPage} de {totalPages} · {totalOrdersCount} {(totalOrdersCount == 1 ? "orden" : "órdenes")}";
+        pageStatusLabel.Text = $"Página {currentPage} de {totalPages} · {totalCount} órdenes";
         prevPageButton.Enabled = pendingOperation is null && currentPage > 1;
         nextPageButton.Enabled = pendingOperation is null && currentPage < totalPages;
-        UpdateDetailPanel();
+        UpdateButtons();
     }
 
-    private void UpdateRowPaymentCell(long orderId, PaymentDto? payment)
+    private void UpdateButtons()
     {
-        foreach (DataGridViewRow row in ordersGrid.Rows)
-        {
-            if (row.Tag is OrderDto order && order.Id == orderId)
-            {
-                row.Cells["Payment"].Value = FormatRowPaymentCell(order, payment);
-                break;
-            }
-        }
+        var has = selectedOrder is not null && pendingOperation is null;
+        inspectPaymentButton.Enabled = has;
+
+        var knownPayment = selectedOrder is not null && knownPayments.TryGetValue(selectedOrder.Id, out var p) ? p : null;
+        var canOpenCheckout = has
+            && OpenCheckoutRequested is not null
+            && PaymentApiService.CanProcessPayment(selectedOrder!, knownPayment);
+        openCheckoutButton.Visible = canOpenCheckout;
     }
 
-    private static string FormatRowPaymentCell(OrderDto order, PaymentDto? payment)
+    private Control BuildToolbar()
     {
-        if (payment is not null)
-            return $"#{payment.Id} · {PaymentApiService.FormatMethod(payment.Method)} ({PaymentApiService.FormatStatus(payment.Status)})";
-        if (order.Status == OrderStatus.Paid)
-            return "Pagada (consultar detalle)";
-        return "Sin pago";
+        var bar = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Canvas, Margin = new Padding(0, 0, 0, 12) };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var left = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = ThemeColors.Canvas };
+        statusFilterSelect.Margin = new Padding(0, 0, 10, 4);
+        refreshButton.Margin = new Padding(0, 0, 8, 4);
+        left.Controls.Add(statusFilterSelect);
+        left.Controls.Add(refreshButton);
+
+        var right = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = ThemeColors.Canvas };
+        inspectPaymentButton.Margin = new Padding(0, 0, 8, 0);
+        right.Controls.Add(inspectPaymentButton);
+        right.Controls.Add(openCheckoutButton);
+
+        bar.Controls.Add(left, 0, 0);
+        bar.Controls.Add(right, 1, 0);
+        return bar;
     }
 
-    private void UpdateDetailPanel()
+    private Control BuildGridCard()
     {
-        var busy = pendingOperation is not null;
-        if (selectedOrder is not { } order)
-        {
-            selectedOrderTitle.Text = "Selecciona una orden del listado";
-            selectedOrderMeta.Text = "Sin orden seleccionada.";
-            paymentSummaryLabel.Text = "Pago registrado: —";
-            operationalHintLabel.Text = "Selecciona una orden para verificar su importe oficial del servidor y comprobar si ya tiene un pago registrado.";
-            verifyOrderPaymentButton.Enabled = false;
-            openCheckoutButton.Enabled = false;
-            return;
-        }
+        var card = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(16, 14, 16, 14) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var tableText = order.TableNumber.HasValue
-            ? $"Mesa #{order.TableNumber.Value:00}"
-            : order.TableId.HasValue ? $"Mesa #{order.TableId.Value}" : "Para llevar";
-        selectedOrderTitle.Text = $"Orden #{order.Id} · {tableText}";
-        selectedOrderMeta.Text =
-            $"Estado: {OrderApiService.FormatStatus(order.Status)}   |   " +
-            $"Cuenta: {(order.AccountRequested ? "Solicitada" : "No solicitada")}   |   " +
-            $"Total servidor: {order.Total:C2}   |   " +
-            $"Fecha: {order.OrderDateTime.ToLocalTime():g}";
+        DesktopTheme.ConfigureFillGrid(grid, "Historial de órdenes y pagos");
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", HeaderText = "Orden", FillWeight = 12 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Dest", HeaderText = "Mesa / Tipo", FillWeight = 18 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 18 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Total", HeaderText = "Total", FillWeight = 18 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Method", HeaderText = "Pago", FillWeight = 14 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Date", HeaderText = "Fecha", FillWeight = 20 });
+        layout.Controls.Add(grid, 0, 0);
 
-        if (selectedPayment is { } payment)
-        {
-            var refText = string.IsNullOrWhiteSpace(payment.Reference) ? "Sin referencia" : payment.Reference;
-            paymentSummaryLabel.Text =
-                $"Pago registrado: Pago #{payment.Id} · Método: {PaymentApiService.FormatMethod(payment.Method)} · " +
-                $"Estado: {PaymentApiService.FormatStatus(payment.Status)} · Monto: {payment.Amount:C2} · " +
-                $"Referencia: {refText} · Fecha: {payment.PaymentDate.ToLocalTime():g}";
-        }
-        else if (knownPayments.ContainsKey(order.Id))
-        {
-            paymentSummaryLabel.Text = "Pago registrado: No existe pago registrado para esta orden.";
-        }
-        else
-        {
-            paymentSummaryLabel.Text = "Pago registrado: Pulsa «Consultar orden y pago en servidor» para verificar.";
-        }
+        var pager = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Surface, Margin = new Padding(0, 12, 0, 0) };
+        pager.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pager.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        pageStatusLabel.Anchor = AnchorStyles.Left;
 
-        var blocked = PaymentApiService.GetPaymentBlockReason(order, selectedPayment);
-        operationalHintLabel.Text = blocked ?? "Orden lista para registrar su cobro en caja.";
+        var nav = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = ThemeColors.Surface };
+        prevPageButton.Margin = new Padding(0, 0, 6, 0);
+        nav.Controls.Add(prevPageButton);
+        nav.Controls.Add(nextPageButton);
 
-        verifyOrderPaymentButton.Enabled = !busy;
-        openCheckoutButton.Enabled = !busy && blocked is null;
+        pager.Controls.Add(pageStatusLabel, 0, 0);
+        pager.Controls.Add(nav, 1, 0);
+        layout.Controls.Add(pager, 0, 1);
+
+        card.Controls.Add(layout);
+        return card;
     }
 
     private void SetBusy(bool busy)
     {
-        statusFilterCombo.Enabled = orderIdFilter.Enabled = searchButton.Enabled =
-            clearFiltersButton.Enabled = ordersGrid.Enabled = !busy;
-        prevPageButton.Enabled = !busy && currentPage > 1;
-        nextPageButton.Enabled = !busy && currentPage < totalPages;
-        progress.Visible = busy;
+        statusFilterSelect.Enabled = refreshButton.Enabled = grid.Enabled = !busy;
+        UpdateButtons();
         UseWaitCursor = busy;
-        UpdateDetailPanel();
     }
 
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
-
-    private sealed record StatusFilterItem(OrderStatus? Status, string Label)
-    {
-        public override string ToString() => Label;
-    }
+    private sealed record StatusFilterItem(OrderStatus? Status, string Label) { public override string ToString() => Label; }
 }

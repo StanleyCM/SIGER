@@ -12,10 +12,20 @@ internal sealed record OrderQueryFilter(
     OrderStatus? Status = null,
     long? OrderId = null,
     DateTimeOffset? StartDate = null,
-    DateTimeOffset? EndDate = null);
+    DateTimeOffset? EndDate = null,
+    bool EligibleForPayment = false);
 
 internal sealed class OrderApiService(ApiClient api)
 {
+    internal static bool SameOrders(IReadOnlyCollection<OrderDto> previous, IReadOnlyCollection<OrderDto> current) =>
+        previous.Count == current.Count && previous.Zip(current).All(pair => SameOrder(pair.First, pair.Second));
+
+    internal static bool SameOrder(OrderDto a, OrderDto b) =>
+        (a.Id, a.Version, a.UpdatedAt, a.Status, a.TableNumber, a.Total, a.AccountRequested, a.Notes, a.Type, a.OrderDateTime) ==
+        (b.Id, b.Version, b.UpdatedAt, b.Status, b.TableNumber, b.Total, b.AccountRequested, b.Notes, b.Type, b.OrderDateTime) &&
+        a.Details.Select(d => (d.Id, d.ProductId, d.ProductName, d.Quantity, d.UnitPrice, d.Subtotal, d.Note))
+            .SequenceEqual(b.Details.Select(d => (d.Id, d.ProductId, d.ProductName, d.Quantity, d.UnitPrice, d.Subtotal, d.Note)));
+
     internal Task<PaginatedResult<OrderDto>> GetPagedAsync(OrderQueryFilter? filter = null,
         CancellationToken cancellationToken = default)
     {
@@ -41,9 +51,35 @@ internal sealed class OrderApiService(ApiClient api)
             parameters.Add($"startDate={Uri.EscapeDataString(query.StartDate.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture))}");
         if (query.EndDate.HasValue)
             parameters.Add($"endDate={Uri.EscapeDataString(query.EndDate.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture))}");
+        if (query.EligibleForPayment)
+            parameters.Add("eligibleForPayment=true");
 
         var path = "api/v1/orders?" + string.Join('&', parameters);
         return api.SendAsync<PaginatedResult<OrderDto>>(HttpMethod.Get, path, cancellationToken: cancellationToken);
+    }
+
+    internal async Task<IReadOnlyList<OrderDto>> GetPayableOrdersAsync(CancellationToken cancellationToken)
+    {
+        const int pageSize = 100;
+        var orders = new Dictionary<long, OrderDto>();
+        var page = await GetPagedAsync(new(1, pageSize, EligibleForPayment: true), cancellationToken).ConfigureAwait(false);
+        var expectedTotal = page.TotalCount;
+        for (var pageNumber = 1; ; pageNumber++)
+        {
+            if (page.PageNumber != pageNumber || page.PageSize != pageSize || page.TotalCount != expectedTotal)
+                throw new ApiException("La lista de cuentas cambió mientras se consultaba. Inténtalo de nuevo.");
+            foreach (var order in page.Items)
+            {
+                if (!orders.TryAdd(order.Id, order))
+                    throw new ApiException("La lista de cuentas cambió mientras se consultaba. Inténtalo de nuevo.");
+            }
+            if (pageNumber >= page.TotalPages) break;
+            page = await GetPagedAsync(new(pageNumber + 1, pageSize, EligibleForPayment: true), cancellationToken).ConfigureAwait(false);
+        }
+        if (orders.Count != expectedTotal)
+            throw new ApiException("La lista de cuentas cambió mientras se consultaba. Inténtalo de nuevo.");
+        return orders.Values.Where(order => PaymentApiService.CanProcessPayment(order))
+            .OrderByDescending(order => order.OrderDateTime).ThenByDescending(order => order.Id).ToArray();
     }
 
     internal Task<OrderDto> GetByIdAsync(long id, CancellationToken cancellationToken = default)

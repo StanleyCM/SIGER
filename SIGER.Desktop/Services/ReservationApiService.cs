@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using SIGER.Application.Base;
 using SIGER.Application.DTOs.Orders;
@@ -17,7 +18,8 @@ internal sealed class ReservationApiService(ApiClient api)
         long? userId = null,
         long? tableId = null,
         ReservationStatus? status = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTimeOffset? startDate = null)
     {
         if (pageNumber < 1 || pageSize is < 1 or > 200)
             throw new ArgumentOutOfRangeException(nameof(pageSize), "La paginación de reservaciones debe estar entre 1 y 200.");
@@ -34,6 +36,8 @@ internal sealed class ReservationApiService(ApiClient api)
         if (userId.HasValue) query.Add($"userId={userId.Value}");
         if (tableId.HasValue) query.Add($"tableId={tableId.Value}");
         if (status.HasValue) query.Add($"status={Uri.EscapeDataString(status.Value.ToString())}");
+        if (startDate.HasValue)
+            query.Add($"startDate={Uri.EscapeDataString(startDate.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture))}");
 
         return api.SendAsync<PaginatedResult<ReservationDto>>(
             HttpMethod.Get,

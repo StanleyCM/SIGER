@@ -1,10 +1,25 @@
 using System.Globalization;
+using System.Net;
 using SIGER.Application.DTOs.Reports;
 
 namespace SIGER.Desktop.Services;
 
 internal sealed class ReportApiService(ApiClient api)
 {
+    internal async Task<DashboardSummaryDto> GetDashboardAsync(int periodDays, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await api.SendAsync<DashboardSummaryDto>(HttpMethod.Get, $"api/v1/reports/dashboard?periodDays={periodDays}",
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (ApiException error) when (error.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new ApiException($"La API en {api.BaseAddress.GetLeftPart(UriPartial.Authority)} no ofrece el resumen de Inicio. Ejecuta la compilación de SIGER.API compatible con Desktop.",
+                error.StatusCode);
+        }
+    }
+
     private static readonly TimeZoneInfo RestaurantZone = TimeZoneInfo.FindSystemTimeZoneById("America/Santo_Domingo");
 
     internal static DateOnly RestaurantDate(DateTimeOffset instant) =>

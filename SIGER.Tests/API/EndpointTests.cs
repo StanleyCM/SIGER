@@ -68,7 +68,7 @@ public class EndpointTests
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/v1/reservations/1", new { userId = 42, numberOfPeople = 2 })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PatchAsJsonAsync("/api/v1/reservations/1/status", new { status = "Cancelled" })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/v1/reservations?userId=99")).StatusCode);
-        f.Service<IReservationService>().Verify(x => x.GetPagedAsync(1, 20, 42, null, null, It.IsAny<CancellationToken>()), Times.Once);
+        f.Service<IReservationService>().Verify(x => x.GetPagedAsync(1, 20, 42, null, null, It.IsAny<CancellationToken>(), null), Times.Once);
         Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/v1/reservations", new { userId = 99, tableId = 4, numberOfPeople = 2, reservationDateTime = "2027-01-01T12:00:00-04:00" })).StatusCode);
         f.Service<IReservationService>().Verify(x => x.CreateAsync(It.Is<CreateReservationRequestDto>(r => r.UserId == 42 && r.ReservationDateTime.Offset == TimeSpan.Zero), It.IsAny<CancellationToken>()), Times.Once);
         f.Service<IReservationService>().Setup(x => x.GetByIdAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(Result<ReservationDto>.Success(new() { Id = 1, UserId = 42 }));

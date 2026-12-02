@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { getCategories, getProducts } from '../api/catalogApi'
 import { formatAmount } from '../utils/format'
 import { groupProducts, sortCategories } from '../utils/catalog'
@@ -6,18 +6,29 @@ import { MAX_PRODUCT_QUANTITY } from '../config/preorder'
 import ProductImage from './ProductImage'
 
 const SKELETON_ITEMS = [0, 1, 2, 3, 4, 5]
+const CATEGORY_CACHE_MS = 60_000
 
 export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled = false, compact = false }) {
   const id = useId()
   const [filter, setFilter] = useState({ category: '', page: 1, attempt: 0 })
   const [result, setResult] = useState(null)
+  const categoriesCache = useRef(null)
   const key = `${filter.category}:${filter.page}:${filter.attempt}`
   const loading = result?.key !== key
   const sortedCategories = sortCategories(result?.categories || [])
 
   useEffect(() => {
     const controller = new AbortController()
-    Promise.all([getCategories(controller.signal), getProducts(filter.category, filter.page, controller.signal)])
+    const cached = categoriesCache.current
+    const categoriesRequest = cached && cached.expiresAt > Date.now()
+      ? cached.categories
+      : getCategories(controller.signal).then((categories) => {
+        if (!controller.signal.aborted) {
+          categoriesCache.current = { categories, expiresAt: Date.now() + CATEGORY_CACHE_MS }
+        }
+        return categories
+      })
+    Promise.all([categoriesRequest, getProducts(filter.category, filter.page, controller.signal)])
       .then(([categories, products]) => {
         if (!controller.signal.aborted) setResult({ key, categories, products })
       })

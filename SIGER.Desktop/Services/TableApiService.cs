@@ -6,6 +6,24 @@ namespace SIGER.Desktop.Services;
 
 internal sealed class TableApiService(ApiClient api)
 {
+    internal static bool SameTables(IReadOnlyCollection<TableDto> previous, IReadOnlyCollection<TableDto> current) =>
+        previous.Select(t => (t.Id, t.Version, t.Status, t.Number, t.Capacity, t.Location))
+            .SequenceEqual(current.Select(t => (t.Id, t.Version, t.Status, t.Number, t.Capacity, t.Location)));
+
+    internal async Task<IReadOnlyList<TableDto>> GetAllAsync(CancellationToken cancellationToken)
+    {
+        const int pageSize = 200;
+        var tables = new Dictionary<long, TableDto>();
+        var page = await GetPagedAsync(1, pageSize, cancellationToken).ConfigureAwait(false);
+        for (var pageNumber = 1; ; pageNumber++)
+        {
+            foreach (var table in page.Items)
+                tables[table.Id] = table;
+            if (pageNumber >= page.TotalPages) break;
+            page = await GetPagedAsync(pageNumber + 1, pageSize, cancellationToken).ConfigureAwait(false);
+        }
+        return tables.Values.OrderBy(table => table.Number).ThenBy(table => table.Id).ToArray();
+    }
     internal Task<PaginatedResult<TableDto>> GetPagedAsync(int pageNumber = 1, int pageSize = 100,
         CancellationToken cancellationToken = default)
     {

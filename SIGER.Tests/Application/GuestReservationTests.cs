@@ -39,6 +39,9 @@ internal sealed class GuestFixture
             AccessTokenHash = Tokens.Hash(Credential), AccessTokenExpiresAt = Request.ReservationDateTime.AddHours(2) };
         F.Transaction<Result<GuestReservationCreatedDto>>(); F.Transaction<Result<PreOrderDto>>(); F.Transaction<Result<GuestReservationDto>>();
         F.Tables.Setup(x => x.GetReservationCandidateIdsAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([4L]);
+        F.Reservations.Setup(x => x.GetBlockingIntervalsAsync(It.IsAny<IReadOnlyCollection<long>>(),
+                It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<long?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         F.Reservations.Setup(x => x.AddAsync(It.IsAny<Reservation>(), It.IsAny<CancellationToken>()))
             .Callback((Reservation r, CancellationToken _) => { r.Id = 10; SavedReservation = r; }).Returns(Task.CompletedTask);
         F.Reservations.Setup(x => x.GetByIdAsync(10, It.IsAny<CancellationToken>())).ReturnsAsync(Reservation);

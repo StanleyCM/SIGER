@@ -1,9 +1,9 @@
-using System.Globalization;
 using System.Net;
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Orders;
 using SIGER.Application.DTOs.Payments;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Services;
 using SIGER.Domain.Enums;
 
@@ -11,45 +11,98 @@ namespace SIGER.Desktop.Forms.Cashier;
 
 internal sealed record PaymentCompletedEventArgs(OrderDto Order, PaymentDto Payment);
 
+/// <summary>
+/// Experiencia POS de Caja en dos columnas: cuentas por cobrar a la izquierda, ticket y cobro a la derecha.
+/// </summary>
 internal sealed class CheckoutForm : UserControl
 {
     private readonly OrderApiService orders;
     private readonly PaymentApiService payments;
 
-    // Order lookup & selector bar
-    private readonly ComboBox candidateOrdersCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
-    private readonly NumericUpDown orderIdInput = new() { Minimum = 1, Maximum = 9999999, Value = 1, Width = 105 };
-    private readonly Button loadByIdButton = DesktopTheme.Button("Buscar &ID", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button refreshCandidatesButton = DesktopTheme.Button("&Actualizar órdenes", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+    // Izquierda: buscador + lista de cuentas cobrables
+    private readonly SigerTextBox searchInput = new()
+    {
+        AccessibleName = "Buscar cuenta por mesa o número de orden",
+        PlaceholderText = "Buscar mesa o # orden…",
+        LeadingIcon = SigerIcon.Search,
+        Height = 38,
+        MinimumSize = new Size(160, 38)
+    };
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary)
+    {
+        LeadingIcon = SigerIcon.Refresh,
+        Height = 38,
+        MinimumSize = new Size(118, 38),
+        Padding = new Padding(12, 4, 12, 4)
+    };
+    private readonly DataGridView accountsGrid = new();
+    private readonly SigerSkeletonOverlay checkoutSkeleton = new(SigerSkeletonLayout.CheckoutPos) { SurfaceBackColor = ThemeColors.Canvas };
+    private Panel? splitHost;
+    private Control? splitContent;
+    private readonly Label listCountLabel = new()
+    {
+        Text = "Cargando cuentas…",
+        Font = ThemeTypography.Small,
+        ForeColor = ThemeColors.Muted,
+        AutoSize = true
+    };
 
-    // Feedback & progress
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
-
-    // Selected order summary & lines
-    private readonly Label orderTitleLabel = DesktopTheme.Label("Selecciona o busca una orden para cobrar", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly Label orderMetaLabel = DesktopTheme.Label("", DesktopTheme.Strong, DesktopTheme.Muted);
-    private readonly Label serverTotalLabel = DesktopTheme.Label("Total oficial del servidor: $0.00", DesktopTheme.BrandSubtitle, DesktopTheme.Ink);
-    private readonly Label operationalNoticeLabel = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Muted);
+    // Derecha: ticket y cobro
+    private readonly SigerBanner feedback = new();
+    private readonly Label orderTitleLabel = new()
+    {
+        Text = "Selecciona una cuenta",
+        Font = ThemeTypography.PageTitle,
+        ForeColor = ThemeColors.Ink,
+        AutoSize = true
+    };
+    private readonly Label orderMetaLabel = new()
+    {
+        Text = "Elige una orden de la lista para ver el desglose y cobrar.",
+        Font = ThemeTypography.Small,
+        ForeColor = ThemeColors.Muted,
+        AutoSize = true,
+        Margin = new Padding(0, 2, 0, 12)
+    };
     private readonly DataGridView detailsGrid = new();
+    private readonly Label totalAmountLabel = new()
+    {
+        Text = DesktopFormat.Money(0m),
+        Font = ThemeTypography.MoneyLarge,
+        ForeColor = ThemeColors.Ink,
+        AutoSize = true
+    };
 
-    // Payment registration & reconciliation controls
-    private readonly ComboBox methodCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
-    private readonly TextBox referenceInput = new() { MaxLength = ProcessPaymentRequestDto.MaxReferenceLength, PlaceholderText = "Folio / comprobante no sensible (opcional)", Width = 280 };
-    private readonly Label securityHintLabel = DesktopTheme.Label(
-        "Registro administrativo: NO solicites ni escribas número completo de tarjeta, CVV ni PIN.",
-        DesktopTheme.Small,
-        DesktopTheme.Muted);
-    private readonly Button confirmPaymentButton = DesktopTheme.Button("&Confirmar y registrar pago", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button reconcileButton = DesktopTheme.Button("&Reconciliar pago con el servidor", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Label paymentResultLabel = DesktopTheme.Label("Resultado del pago: Sin pago registrado para esta orden.", DesktopTheme.Strong, DesktopTheme.Ink);
+    private readonly Dictionary<PaymentMethod, SigerButton> methodButtons = [];
+    private PaymentMethod selectedMethod = PaymentMethod.Cash;
+
+    private readonly SigerTextBox referenceInput = new()
+    {
+        AccessibleName = "Referencia o comprobante opcional",
+        MaxLength = ProcessPaymentRequestDto.MaxReferenceLength,
+        PlaceholderText = "Referencia o comprobante (opcional)",
+        Height = 38,
+        MinimumSize = new Size(180, 38)
+    };
+    private readonly SigerButton confirmPaymentButton = new("&Confirmar cobro", SigerButtonVariant.Positive)
+    {
+        LeadingIcon = SigerIcon.Check,
+        Height = 46,
+        MinimumSize = new Size(180, 46)
+    };
+    private readonly SigerButton reconcileButton = new("Verificar pago en servidor", SigerButtonVariant.Secondary)
+    {
+        Height = 38,
+        MinimumSize = new Size(190, 38),
+        Visible = false
+    };
 
     private IReadOnlyList<OrderDto> candidateOrders = [];
     private OrderDto? currentOrder;
     private PaymentDto? currentPayment;
     private long? uncertainPaymentOrderId;
     private bool initialized;
-    private bool suppressComboSelection;
+    private bool suppressGridSelection;
     private CancellationTokenSource? pendingOperation;
 
     internal event EventHandler<PaymentCompletedEventArgs>? PaymentCompleted;
@@ -59,35 +112,70 @@ internal sealed class CheckoutForm : UserControl
         this.orders = orders;
         this.payments = payments;
 
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        PopulateMethods();
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildLookupBar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Operación de cobro en curso"));
-        root.Controls.Add(BuildOrderVerificationCard());
-        root.Controls.Add(BuildPaymentActionCard());
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 0);
+
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var leftCard = BuildAccountsListCard();
+        leftCard.Dock = DockStyle.Fill;
+        leftCard.Margin = new Padding(0, 0, 16, 0);
+
+        var rightCard = BuildCheckoutTicketCard();
+        rightCard.Dock = DockStyle.Fill;
+        rightCard.Margin = Padding.Empty;
+
+        split.Controls.Add(leftCard, 0, 0);
+        split.Controls.Add(rightCard, 1, 0);
+        splitContent = split;
+        splitHost = new Panel { Dock = DockStyle.Fill, BackColor = ThemeColors.Canvas, Margin = Padding.Empty };
+        splitHost.Controls.Add(split);
+        root.Controls.Add(splitHost, 0, 1);
         Controls.Add(root);
 
-        candidateOrdersCombo.SelectedIndexChanged += async (_, _) =>
-        {
-            if (suppressComboSelection) return;
-            if (candidateOrdersCombo.SelectedItem is OrderComboItem { Order: var selected })
-                await LoadOrderCoreWrapperAsync(selected.Id);
-        };
-        loadByIdButton.Click += async (_, _) => await LoadOrderCoreWrapperAsync((long)orderIdInput.Value);
-        refreshCandidatesButton.Click += async (_, _) => await RefreshCandidateOrdersAsync(currentOrder?.Id);
-        confirmPaymentButton.Click += async (_, _) => await ConfirmAndProcessPaymentAsync();
+        searchInput.TextChanged += (_, _) => BindAccountsGrid(currentOrder?.Id);
+        refreshButton.Click += async (_, _) => await RefreshCandidateOrdersAsync(currentOrder?.Id);
+        confirmPaymentButton.Click += async (_, _) => await ConfirmPaymentAsync();
         reconcileButton.Click += async (_, _) => await ReconcileUncertainPaymentAsync();
 
-        UpdateViewState();
+        accountsGrid.SelectionChanged += async (_, _) =>
+        {
+            if (suppressGridSelection) return;
+            if (accountsGrid.CurrentRow?.Tag is OrderDto selected && selected.Id != currentOrder?.Id)
+                await LoadOrderForCheckoutAsync(selected.Id);
+        };
+
+        SelectPaymentMethod(PaymentMethod.Cash);
+        UpdateCheckoutState();
     }
 
     protected override void Dispose(bool disposing)
@@ -102,58 +190,65 @@ internal sealed class CheckoutForm : UserControl
 
     internal async Task EnsureLoadedAsync()
     {
-        if (!initialized)
+        if (initialized)
+        {
             await RefreshCandidateOrdersAsync(currentOrder?.Id);
-        else if (currentOrder is { } active)
-            await LoadOrderCoreWrapperAsync(active.Id, silentSuccess: true);
+            return;
+        }
+        await RefreshCandidateOrdersAsync(null);
     }
 
-    internal async Task LoadOrderForCheckoutAsync(long orderId)
-    {
-        orderIdInput.Value = Math.Clamp(orderId, orderIdInput.Minimum, orderIdInput.Maximum);
-        await RefreshCandidateOrdersAsync(orderId);
-    }
-
-    private async Task RefreshCandidateOrdersAsync(long? preferredOrderId)
+    internal async Task RefreshCandidateOrdersAsync(long? preferredOrderId = null)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        Form1.CancelOperationalRead(this);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!initialized && splitHost is not null && splitContent is not null)
+            SigerSkeletonOverlay.ToggleOverlay(splitHost, splitContent, checkoutSkeleton, true);
 
         try
         {
-            var page = await orders.GetPagedAsync(new OrderQueryFilter(1, 50), cts.Token);
+            var candidates = await orders.GetPayableOrdersAsync(cts.Token);
             if (cts.IsCancellationRequested || IsDisposed) return;
 
-            candidateOrders = page.Items
-                .Where(o => PaymentApiService.CanProcessPayment(o) || (preferredOrderId.HasValue && o.Id == preferredOrderId.Value))
-                .OrderByDescending(o => o.AccountRequested)
-                .ThenByDescending(o => o.Status == OrderStatus.Served)
-                .ThenByDescending(o => o.OrderDateTime)
-                .ToArray();
+            candidateOrders = candidates;
+            initialized = true;
+            if (splitHost is not null && splitContent is not null)
+                SigerSkeletonOverlay.ToggleOverlay(splitHost, splitContent, checkoutSkeleton, false);
 
-            var targetId = preferredOrderId ?? currentOrder?.Id ?? candidateOrders.FirstOrDefault()?.Id;
-            BindCandidateCombo(targetId);
+            BindAccountsGrid(preferredOrderId);
 
-            if (targetId.HasValue)
+            if (preferredOrderId.HasValue)
             {
-                await InspectOrderAndPaymentCoreAsync(targetId.Value, cts.Token);
+                await LoadOrderCoreAsync(preferredOrderId.Value, cts.Token);
+            }
+            else if (candidateOrders.Count > 0)
+            {
+                await LoadOrderCoreAsync(candidateOrders[0].Id, cts.Token);
             }
             else
             {
                 currentOrder = null;
                 currentPayment = null;
+                UpdateCheckoutState();
             }
-
-            initialized = true;
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && !initialized && splitHost is not null && splitContent is not null)
+                SigerSkeletonOverlay.ToggleOverlay(splitHost, splitContent, checkoutSkeleton, false);
+        }
         catch (ApiException error)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (!initialized && splitHost is not null && splitContent is not null)
+                    SigerSkeletonOverlay.ToggleOverlay(splitHost, splitContent, checkoutSkeleton, false);
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -162,29 +257,49 @@ internal sealed class CheckoutForm : UserControl
         }
     }
 
-    private async Task LoadOrderCoreWrapperAsync(long orderId, bool silentSuccess = false)
+    internal async Task SynchronizeAsync(CancellationToken token)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        var candidates = await orders.GetPayableOrdersAsync(token);
+        if (token.IsCancellationRequested || IsDisposed || OrderApiService.SameOrders(candidateOrders, candidates)) return;
+
+        var previous = currentOrder;
+        var selected = previous is null ? candidates.FirstOrDefault() : candidates.FirstOrDefault(o => o.Id == previous.Id);
+        if (previous is not null && selected is null && candidateOrders.Any(o => o.Id == previous.Id))
+        {
+            // Reconcile a selected account that left the eligible list after a change in another session.
+            await LoadOrderCoreAsync(previous.Id, token);
+            if (token.IsCancellationRequested || IsDisposed) return;
+        }
+        else if (selected is not null && (previous is null || !OrderApiService.SameOrder(previous, selected)))
+        {
+            currentOrder = selected;
+            currentPayment = null;
+            UpdateCheckoutState();
+        }
+
+        candidateOrders = candidates;
+        BindAccountsGrid(currentOrder?.Id);
+    }
+
+    internal async Task LoadOrderForCheckoutAsync(long orderId)
+    {
+        if (pendingOperation is not null) return;
+        Form1.CancelOperationalRead(this);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        if (!silentSuccess) ShowFeedback("", isError: false);
+        feedback.Clear();
 
         try
         {
-            await InspectOrderAndPaymentCoreAsync(orderId, cts.Token);
-            if (!silentSuccess && currentOrder is { } loaded)
-            {
-                ShowFeedback(
-                    $"Orden #{loaded.Id} cargada desde el servidor. Total oficial: {loaded.Total:C2}.",
-                    isError: false);
-            }
+            await LoadOrderCoreAsync(orderId, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (ApiException error)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
         }
         finally
         {
@@ -193,167 +308,112 @@ internal sealed class CheckoutForm : UserControl
         }
     }
 
-    private async Task InspectOrderAndPaymentCoreAsync(long orderId, CancellationToken token)
+    private async Task LoadOrderCoreAsync(long orderId, CancellationToken token)
     {
-        var fetchedOrder = await orders.GetByIdAsync(orderId, token);
-        var fetchedPayment = await payments.TryGetByOrderIdAsync(orderId, token);
+        var orderTask = orders.GetByIdAsync(orderId, token);
+        var paymentTask = payments.TryGetByOrderIdAsync(orderId, token);
+        await Task.WhenAll(orderTask, paymentTask);
         if (token.IsCancellationRequested || IsDisposed) return;
 
-        currentOrder = fetchedOrder;
-        currentPayment = fetchedPayment;
-        orderIdInput.Value = Math.Clamp(fetchedOrder.Id, orderIdInput.Minimum, orderIdInput.Maximum);
+        currentOrder = orderTask.Result;
+        currentPayment = paymentTask.Result;
 
-        if (uncertainPaymentOrderId == orderId && fetchedPayment is not null)
+        if (uncertainPaymentOrderId == orderId)
+        {
             uncertainPaymentOrderId = null;
+            reconcileButton.Visible = false;
+        }
 
-        if (candidateOrders.All(o => o.Id != fetchedOrder.Id))
-        {
-            candidateOrders = [fetchedOrder, .. candidateOrders];
-            BindCandidateCombo(fetchedOrder.Id);
-        }
-        else
-        {
-            candidateOrders = candidateOrders.Select(o => o.Id == fetchedOrder.Id ? fetchedOrder : o).ToArray();
-            BindCandidateCombo(fetchedOrder.Id);
-        }
+        UpdateCheckoutState();
     }
 
-    private async Task ConfirmAndProcessPaymentAsync()
+    private async Task ConfirmPaymentAsync()
     {
-        if (pendingOperation is not null || currentOrder is not { } snapshot) return;
+        if (pendingOperation is not null || currentOrder is not { } order) return;
 
-        if (uncertainPaymentOrderId == snapshot.Id)
+        if (uncertainPaymentOrderId == order.Id)
         {
-            ShowFeedback(
-                $"El cobro anterior de la Orden #{snapshot.Id} quedó en estado incierto. Pulsa «Reconciliar pago con el servidor» antes de intentar otro cobro.",
-                isError: true);
-            reconcileButton.Focus();
+            feedback.ShowMessage("Verifica primero el pago anterior antes de reintentar.", SigerBannerTone.Warning);
             return;
         }
 
-        if (methodCombo.SelectedItem is not MethodComboItem { Method: var method })
+        if (!PaymentApiService.CanProcessPayment(order, currentPayment))
         {
-            ShowFeedback("Selecciona un método de pago válido.", isError: true);
-            methodCombo.Focus();
+            feedback.ShowMessage("Esta orden no está disponible para cobro.", SigerBannerTone.Warning);
             return;
         }
 
-        var reference = referenceInput.Text.Trim();
-        if (reference.Length > ProcessPaymentRequestDto.MaxReferenceLength)
-        {
-            ShowFeedback($"La referencia no puede exceder los {ProcessPaymentRequestDto.MaxReferenceLength} caracteres.", isError: true);
-            referenceInput.Focus();
-            return;
-        }
-
+        Form1.CancelOperationalRead(this);
         using var cts = new CancellationTokenSource();
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
 
+        PaymentDto? registeredPayment = null;
         try
         {
-            // Step 1: Always revalidate current order state, total and existing payment on the server before charging.
-            var latestOrder = await orders.GetByIdAsync(snapshot.Id, cts.Token);
-            var existingPayment = await payments.TryGetByOrderIdAsync(snapshot.Id, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentOrder = latestOrder;
-            currentPayment = existingPayment;
-
-            if (existingPayment is not null)
-            {
-                ShowFeedback(
-                    $"La Orden #{latestOrder.Id} ya tiene el Pago #{existingPayment.Id} registrado ({PaymentApiService.FormatMethod(existingPayment.Method)}, {existingPayment.Amount:C2}). No se envió un cobro duplicado.",
-                    isError: true);
-                return;
-            }
-
-            if (PaymentApiService.GetPaymentBlockReason(latestOrder) is { } blocked)
-            {
-                ShowFeedback(
-                    $"Orden #{latestOrder.Id}: {blocked}",
-                    isError: true);
-                return;
-            }
-
-            if (latestOrder.Total != snapshot.Total || latestOrder.Version != snapshot.Version)
-            {
-                ShowFeedback(
-                    $"La Orden #{latestOrder.Id} fue actualizada en el servidor (Total actual: {latestOrder.Total:C2}, Versión {latestOrder.Version}). Revisa los datos actualizados y confirma nuevamente el cobro.",
-                    isError: true);
-                return;
-            }
-
-            // Step 2: Submit the payment using the verified server total.
-            var createdPayment = await payments.ProcessPaymentAsync(
-                latestOrder.Id,
-                latestOrder.Total,
-                method,
-                reference,
-                latestOrder,
+            var payment = registeredPayment = await payments.ProcessPaymentAsync(
+                order.Id,
+                order.Total,
+                selectedMethod,
+                string.IsNullOrWhiteSpace(referenceInput.Text) ? null : referenceInput.Text.Trim(),
+                order,
                 cts.Token);
 
             if (cts.IsCancellationRequested || IsDisposed) return;
 
-            uncertainPaymentOrderId = null;
-            currentPayment = createdPayment;
-            referenceInput.Clear();
+            var updatedOrder = await orders.GetByIdAsync(order.Id, cts.Token);
+            if (cts.IsCancellationRequested || IsDisposed) return;
 
-            var paidOrder = await orders.GetByIdAsync(latestOrder.Id, cts.Token);
+            currentOrder = updatedOrder;
+            currentPayment = payment;
+            referenceInput.Clear();
+            uncertainPaymentOrderId = null;
+            reconcileButton.Visible = false;
+
+            PaymentCompleted?.Invoke(this, new PaymentCompletedEventArgs(updatedOrder, payment));
+
+            // Actualizar la lista de cuentas pendientes
+            var candidates = await orders.GetPayableOrdersAsync(cts.Token);
             if (!cts.IsCancellationRequested && !IsDisposed)
             {
-                currentOrder = paidOrder;
-                candidateOrders = candidateOrders.Select(o => o.Id == paidOrder.Id ? paidOrder : o).ToArray();
-                BindCandidateCombo(paidOrder.Id);
-                PaymentCompleted?.Invoke(this, new PaymentCompletedEventArgs(paidOrder, createdPayment));
+                candidateOrders = candidates;
+                BindAccountsGrid(null);
             }
 
-            ShowFeedback(
-                $"Pago #{createdPayment.Id} registrado correctamente para la Orden #{createdPayment.OrderId} ({PaymentApiService.FormatMethod(createdPayment.Method)}, {createdPayment.Amount:C2}).",
-                isError: false);
+            UpdateCheckoutState();
+            feedback.ShowMessage($"Cobro registrado: {DesktopFormat.Money(payment.Amount)} ({PaymentApiService.FormatMethod(payment.Method)}).", SigerBannerTone.Success);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (ApiException error)
         {
             if (cts.IsCancellationRequested || IsDisposed) return;
-
-            if (currentPayment is { } confirmed && confirmed.OrderId == snapshot.Id)
+            if (registeredPayment is not null)
             {
-                ShowFeedback($"Pago #{confirmed.Id} registrado. No se pudo actualizar la vista de la orden: {error.Message}", isError: true);
-                return;
+                currentPayment = registeredPayment;
+                referenceInput.Clear();
+                uncertainPaymentOrderId = null;
+                reconcileButton.Visible = false;
+                candidateOrders = candidateOrders.Where(candidate => candidate.Id != order.Id).ToArray();
+                BindAccountsGrid(null);
+                UpdateCheckoutState();
+                feedback.ShowMessage("Cobro registrado. Actualiza para volver a consultar las cuentas.", SigerBannerTone.Warning);
             }
-            if (error.StatusCode is null || (int)error.StatusCode.Value >= 500)
+            else if (error.StatusCode is null)
             {
-                // Timeout or network interruption: mark uncertain and block blind retries until reconciled.
-                uncertainPaymentOrderId = snapshot.Id;
-                ShowFeedback(
-                    $"{error.Message} El resultado del pago para la Orden #{snapshot.Id} es incierto. NO vuelvas a cobrar a ciegas; pulsa «Reconciliar pago con el servidor» para comprobar si se registró.",
-                    isError: true);
-                return;
+                uncertainPaymentOrderId = order.Id;
+                reconcileButton.Visible = true;
+                feedback.ShowMessage("No se recibió confirmación del cobro. Pulsa «Verificar pago en servidor» antes de reintentar.", SigerBannerTone.Warning);
             }
-
-            if (error.StatusCode == HttpStatusCode.Conflict)
+            else if (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
             {
-                try
-                {
-                    await InspectOrderAndPaymentCoreAsync(snapshot.Id, cts.Token);
-                    if (!cts.IsCancellationRequested && !IsDisposed)
-                    {
-                        ShowFeedback(
-                            $"{error.Message} Se actualizaron los datos de la Orden #{snapshot.Id} desde el servidor.",
-                            isError: true);
-                        return;
-                    }
-                }
-                catch (ApiException)
-                {
-                    // Keep original conflict error if refresh fails.
-                }
-                catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
+                feedback.ShowMessage(error.Message, SigerBannerTone.Warning);
+                try { await LoadOrderCoreAsync(order.Id, cts.Token); } catch { }
             }
-
-            ShowFeedback(error.Message, isError: true);
+            else
+            {
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -364,294 +424,272 @@ internal sealed class CheckoutForm : UserControl
 
     private async Task ReconcileUncertainPaymentAsync()
     {
-        if (pendingOperation is not null) return;
-        var targetOrderId = uncertainPaymentOrderId ?? currentOrder?.Id;
-        if (!targetOrderId.HasValue) return;
+        if (pendingOperation is not null || !uncertainPaymentOrderId.HasValue) return;
+        await LoadOrderForCheckoutAsync(uncertainPaymentOrderId.Value);
+    }
 
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
+    private void BindAccountsGrid(long? selectOrderId)
+    {
+        suppressGridSelection = true;
         try
         {
-            var reconciledPayment = await payments.TryGetByOrderIdAsync(targetOrderId.Value, cts.Token);
-            var reconciledOrder = await orders.GetByIdAsync(targetOrderId.Value, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
+            accountsGrid.Rows.Clear();
+            var query = searchInput.Text.Trim();
+            var filtered = string.IsNullOrEmpty(query)
+                ? candidateOrders
+                : candidateOrders.Where(o =>
+                    o.Id.ToString().Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    (o.TableNumber.HasValue && $"Mesa {o.TableNumber.Value:00}".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+                    (o.Type == OrderType.TakeAway && "Para llevar".Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
 
-            currentOrder = reconciledOrder;
-            currentPayment = reconciledPayment;
-            uncertainPaymentOrderId = null;
+            var selectedRow = -1;
+            for (var i = 0; i < filtered.Count; i++)
+            {
+                var o = filtered[i];
+                var dest = o.Type == OrderType.TakeAway ? "Para llevar" : o.TableNumber.HasValue ? $"Mesa {o.TableNumber.Value:00}" : "Salón";
+                var idx = accountsGrid.Rows.Add($"#{o.Id}", dest, OrderApiService.FormatStatus(o.Status), DesktopFormat.Money(o.Total));
+                accountsGrid.Rows[idx].Tag = o;
+                if (selectOrderId.HasValue && o.Id == selectOrderId.Value)
+                    selectedRow = idx;
+            }
 
-            candidateOrders = candidateOrders.Select(o => o.Id == reconciledOrder.Id ? reconciledOrder : o).ToArray();
-            BindCandidateCombo(reconciledOrder.Id);
+            if (selectedRow >= 0)
+            {
+                accountsGrid.ClearSelection();
+                accountsGrid.Rows[selectedRow].Selected = true;
+                accountsGrid.CurrentCell = accountsGrid.Rows[selectedRow].Cells[0];
+            }
 
-            if (reconciledPayment is not null)
-            {
-                referenceInput.Clear();
-                PaymentCompleted?.Invoke(this, new PaymentCompletedEventArgs(reconciledOrder, reconciledPayment));
-                ShowFeedback(
-                    $"Reconciliación completada: el Pago #{reconciledPayment.Id} SÍ fue registrado ({PaymentApiService.FormatMethod(reconciledPayment.Method)}, {reconciledPayment.Amount:C2}). La Orden #{reconciledOrder.Id} está Pagada.",
-                    isError: false);
-            }
-            else
-            {
-                ShowFeedback(
-                    $"Reconciliación completada: el servidor confirmó que NO se registró pago para la Orden #{reconciledOrder.Id} (Estado: {OrderApiService.FormatStatus(reconciledOrder.Status)}). Ya puedes registrar el cobro si corresponde.",
-                    isError: false);
-            }
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (!cts.IsCancellationRequested && !IsDisposed)
-            {
-                ShowFeedback(
-                    $"{error.Message} No se pudo reconciliar el estado del pago; se mantiene el bloqueo preventivo para evitar un cobro duplicado.",
-                    isError: true);
-            }
+            listCountLabel.Text = filtered.Count == 0
+                ? "No hay cuentas pendientes de cobro."
+                : $"{filtered.Count} cuenta(s) lista(s) para cobrar";
         }
         finally
         {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
+            suppressGridSelection = false;
         }
     }
 
-    private Control BuildLookupBar()
+    private void UpdateCheckoutState()
     {
-        var bar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
-            Margin = new Padding(0, 0, 0, 12)
-        };
-
-        candidateOrdersCombo.AccessibleName = "Seleccionar orden pendiente de cobro";
-        orderIdInput.AccessibleName = "Identificador de orden a buscar";
-
-        bar.Controls.Add(LabeledField("Órdenes disponibles para cobro", candidateOrdersCombo));
-        bar.Controls.Add(LabeledField("ID de orden", orderIdInput));
-        loadByIdButton.Margin = new Padding(0, 22, 10, 0);
-        refreshCandidatesButton.Margin = new Padding(0, 22, 0, 0);
-        bar.Controls.Add(loadByIdButton);
-        bar.Controls.Add(refreshCandidatesButton);
-        return bar;
-    }
-
-    private Control BuildOrderVerificationCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
-
-        var heading = DesktopTheme.Label("1. Verificación de la orden e importe del servidor", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 8);
-        card.Controls.Add(heading);
-
-        orderTitleLabel.Margin = new Padding(0, 0, 0, 4);
-        orderMetaLabel.Margin = new Padding(0, 0, 0, 6);
-        serverTotalLabel.Margin = new Padding(0, 0, 0, 6);
-        operationalNoticeLabel.MaximumSize = new Size(880, 0);
-        operationalNoticeLabel.Margin = new Padding(0, 0, 0, 10);
-
-        card.Controls.Add(orderTitleLabel);
-        card.Controls.Add(orderMetaLabel);
-        card.Controls.Add(serverTotalLabel);
-        card.Controls.Add(operationalNoticeLabel);
-
-        DesktopTheme.ConfigureGrid(detailsGrid, "Detalle de productos de la orden a cobrar", 160);
-
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Product", HeaderText = "Producto", FillWeight = 36 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Quantity", HeaderText = "Cant.", FillWeight = 12 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "UnitPrice", HeaderText = "Precio Unit.", FillWeight = 18 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Subtotal", HeaderText = "Subtotal", FillWeight = 18 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Note", HeaderText = "Nota", FillWeight = 24 });
-
-        card.Controls.Add(detailsGrid);
-        return card;
-    }
-
-    private Control BuildPaymentActionCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        var heading = DesktopTheme.Label("2. Registro de pago y comprobación de resultado", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
-
-        var inputBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        methodCombo.AccessibleName = "Método de pago";
-        referenceInput.AccessibleName = "Referencia del pago";
-
-        inputBar.Controls.Add(LabeledField("Método de pago", methodCombo));
-        inputBar.Controls.Add(LabeledField("Referencia (comprobante/folio opcional)", referenceInput));
-        confirmPaymentButton.Margin = new Padding(4, 22, 10, 0);
-        reconcileButton.Margin = new Padding(0, 22, 0, 0);
-        reconcileButton.Visible = false;
-        inputBar.Controls.Add(confirmPaymentButton);
-        inputBar.Controls.Add(reconcileButton);
-        card.Controls.Add(inputBar);
-
-        securityHintLabel.Margin = new Padding(0, 4, 0, 12);
-        paymentResultLabel.MaximumSize = new Size(880, 0);
-        paymentResultLabel.Margin = Padding.Empty;
-
-        card.Controls.Add(securityHintLabel);
-        card.Controls.Add(paymentResultLabel);
-        return card;
-    }
-
-    private static Control LabeledField(string caption, Control input) =>
-        DesktopTheme.LabeledField(caption, input);
-
-    private void PopulateMethods()
-    {
-        methodCombo.Items.Clear();
-        foreach (var method in Enum.GetValues<PaymentMethod>())
-            methodCombo.Items.Add(new MethodComboItem(method, PaymentApiService.FormatMethod(method)));
-        methodCombo.SelectedIndex = 0;
-    }
-
-    private void BindCandidateCombo(long? preferredOrderId)
-    {
-        suppressComboSelection = true;
-        try
-        {
-            candidateOrdersCombo.Items.Clear();
-            int selectedIndex = -1;
-            for (var i = 0; i < candidateOrders.Count; i++)
-            {
-                var o = candidateOrders[i];
-                var tableText = o.TableNumber.HasValue
-                    ? $"Mesa #{o.TableNumber.Value:00}"
-                    : o.TableId.HasValue ? $"Mesa #{o.TableId.Value}" : "Para llevar";
-                var accountTag = o.AccountRequested ? " · Cuenta solicitada" : "";
-                var label = $"Orden #{o.Id} · {tableText} · {OrderApiService.FormatStatus(o.Status)} · {o.Total:C2}{accountTag}";
-                candidateOrdersCombo.Items.Add(new OrderComboItem(o, label));
-                if (preferredOrderId.HasValue && o.Id == preferredOrderId.Value)
-                    selectedIndex = i;
-            }
-
-            if (selectedIndex >= 0) candidateOrdersCombo.SelectedIndex = selectedIndex;
-            else if (candidateOrdersCombo.Items.Count > 0) candidateOrdersCombo.SelectedIndex = 0;
-        }
-        finally
-        {
-            suppressComboSelection = false;
-        }
-    }
-
-    private void UpdateViewState()
-    {
-        var busy = pendingOperation is not null;
-        var hasUncertain = uncertainPaymentOrderId.HasValue;
-        reconcileButton.Visible = hasUncertain;
-        reconcileButton.Enabled = !busy && hasUncertain;
-
         detailsGrid.Rows.Clear();
-        if (currentOrder is not { } order)
+
+        if (currentOrder is null)
         {
-            orderTitleLabel.Text = "Selecciona o busca una orden para cobrar";
-            orderMetaLabel.Text = "Sin orden cargada.";
-            serverTotalLabel.Text = "Total oficial del servidor: $0.00";
-            operationalNoticeLabel.Text = "Selecciona una orden de la lista o ingresa su ID para consultar el total del servidor y registrar el pago.";
-            paymentResultLabel.Text = "Resultado del pago: —";
-            paymentResultLabel.ForeColor = DesktopTheme.Muted;
+            orderTitleLabel.Text = "Selecciona una cuenta";
+            orderMetaLabel.Text = "Elige una cuenta de la lista izquierda para revisar su detalle y registrar el pago.";
+            totalAmountLabel.Text = DesktopFormat.Money(0m);
             confirmPaymentButton.Enabled = false;
             return;
         }
 
-        var tableText = order.TableNumber.HasValue
-            ? $"Mesa #{order.TableNumber.Value:00}"
-            : order.TableId.HasValue ? $"Mesa #{order.TableId.Value}" : "Para llevar";
-        orderTitleLabel.Text = $"Orden #{order.Id} · {tableText}";
-        orderMetaLabel.Text =
-            $"Estado: {OrderApiService.FormatStatus(order.Status)}   |   " +
-            $"Cuenta: {(order.AccountRequested ? "Solicitada" : "No solicitada")}   |   " +
-            $"Fecha: {order.OrderDateTime.ToLocalTime():g}   |   " +
-            $"Versión: {order.Version}";
-        serverTotalLabel.Text = $"Total oficial del servidor: {order.Total:C2}";
+        var dest = currentOrder.Type == OrderType.TakeAway
+            ? "Para llevar"
+            : currentOrder.TableNumber.HasValue ? $"Mesa {currentOrder.TableNumber.Value:00}" : "Salón";
 
-        foreach (var d in order.Details)
+        orderTitleLabel.Text = $"{dest}  ·  Orden #{currentOrder.Id}";
+        orderMetaLabel.Text = $"Estado: {OrderApiService.FormatStatus(currentOrder.Status)}  ·  {DesktopFormat.DateTimeShort(currentOrder.OrderDateTime)}";
+        totalAmountLabel.Text = DesktopFormat.Money(currentOrder.Total);
+
+        foreach (var line in currentOrder.Details)
         {
             detailsGrid.Rows.Add(
-                d.ProductName,
-                d.Quantity.ToString(CultureInfo.InvariantCulture),
-                d.UnitPrice.ToString("C2", CultureInfo.CurrentCulture),
-                d.Subtotal.ToString("C2", CultureInfo.CurrentCulture),
-                d.Note ?? "");
+                line.Quantity,
+                line.ProductName,
+                DesktopFormat.Money(line.UnitPrice),
+                DesktopFormat.Money(line.Subtotal));
         }
 
-        if (currentPayment is { } payment)
-        {
-            var refText = string.IsNullOrWhiteSpace(payment.Reference) ? "Sin referencia" : payment.Reference;
-            paymentResultLabel.Text =
-                $"Pago confirmado: Pago #{payment.Id} · Método: {PaymentApiService.FormatMethod(payment.Method)} · " +
-                $"Estado: {PaymentApiService.FormatStatus(payment.Status)} · Monto: {payment.Amount:C2} · " +
-                $"Referencia: {refText} · Fecha: {payment.PaymentDate.ToLocalTime():g}";
-            paymentResultLabel.ForeColor = DesktopTheme.Ink;
-            operationalNoticeLabel.Text = "Esta orden ya cuenta con un pago registrado y se encuentra cerrada.";
-        }
-        else if (uncertainPaymentOrderId == order.Id)
-        {
-            paymentResultLabel.Text =
-                $"Resultado incierto: no se recibió confirmación al cobrar la Orden #{order.Id}. Pulsa «Reconciliar pago con el servidor» antes de intentar otro cobro.";
-            paymentResultLabel.ForeColor = DesktopTheme.Error;
-            operationalNoticeLabel.Text = "Reintento directo bloqueado por seguridad hasta reconciliar con GET /payments/order.";
-        }
-        else
-        {
-            paymentResultLabel.Text = "Resultado del pago: Sin pago registrado todavía para esta orden.";
-            paymentResultLabel.ForeColor = DesktopTheme.Muted;
+        var canPay = pendingOperation is null
+            && uncertainPaymentOrderId != currentOrder.Id
+            && PaymentApiService.CanProcessPayment(currentOrder, currentPayment);
 
-            operationalNoticeLabel.Text = PaymentApiService.GetPaymentBlockReason(order)
-                ?? "Orden lista para cobrar. Verifica el método de pago y confirma.";
-        }
+        confirmPaymentButton.Enabled = canPay;
+        confirmPaymentButton.Text = canPay
+            ? $"Confirmar cobro ({DesktopFormat.Money(currentOrder.Total)})"
+            : currentPayment is not null ? "Cuenta ya pagada" : "No disponible para cobro";
+    }
 
-        var isThisOrderUncertain = uncertainPaymentOrderId == order.Id;
-        var canPay = PaymentApiService.CanProcessPayment(order, currentPayment) && !isThisOrderUncertain;
-        confirmPaymentButton.Enabled = !busy && canPay;
-        methodCombo.Enabled = referenceInput.Enabled = !busy && canPay;
+    private void SelectPaymentMethod(PaymentMethod method)
+    {
+        selectedMethod = method;
+        foreach (var (m, btn) in methodButtons)
+            btn.Variant = m == method ? SigerButtonVariant.Primary : SigerButtonVariant.Secondary;
+    }
+
+    private Control BuildAccountsListCard()
+    {
+        var card = new SigerCard
+        {
+            CornerRadius = ThemeMetrics.RadiusMd,
+            Padding = new Padding(16, 14, 16, 14)
+        };
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Surface,
+            Margin = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var top = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.Surface,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        searchInput.Dock = DockStyle.Fill;
+        searchInput.Margin = new Padding(0, 0, 8, 0);
+        top.Controls.Add(searchInput, 0, 0);
+        top.Controls.Add(refreshButton, 1, 0);
+        layout.Controls.Add(top, 0, 0);
+
+        listCountLabel.Margin = new Padding(0, 0, 0, 8);
+        layout.Controls.Add(listCountLabel, 0, 1);
+
+        DesktopTheme.ConfigureFillGrid(accountsGrid, "Cuentas disponibles para cobrar");
+        accountsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", HeaderText = "Orden", FillWeight = 18 });
+        accountsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Dest", HeaderText = "Mesa / Tipo", FillWeight = 30 });
+        accountsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 24 });
+        accountsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Total", HeaderText = "Total", FillWeight = 28 });
+        layout.Controls.Add(accountsGrid, 0, 2);
+
+        card.Controls.Add(layout);
+        return card;
+    }
+
+    private Control BuildCheckoutTicketCard()
+    {
+        var card = new SigerCard
+        {
+            CornerRadius = ThemeMetrics.RadiusMd,
+            Padding = new Padding(20, 18, 20, 18)
+        };
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Surface,
+            Margin = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var headStack = DesktopTheme.Stack();
+        headStack.Dock = DockStyle.Top;
+        headStack.BackColor = ThemeColors.Surface;
+        headStack.Controls.Add(orderTitleLabel);
+        headStack.Controls.Add(orderMetaLabel);
+        layout.Controls.Add(headStack, 0, 0);
+
+        DesktopTheme.ConfigureFillGrid(detailsGrid, "Detalle de consumo");
+        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Qty", HeaderText = "Cant.", FillWeight = 12 });
+        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Product", HeaderText = "Producto", FillWeight = 44 });
+        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Price", HeaderText = "Precio", FillWeight = 22 });
+        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Sub", HeaderText = "Subtotal", FillWeight = 22 });
+        layout.Controls.Add(detailsGrid, 0, 1);
+
+        var footerStack = DesktopTheme.Stack();
+        footerStack.Dock = DockStyle.Bottom;
+        footerStack.BackColor = ThemeColors.Surface;
+
+        // Total destacado
+        var totalRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.SurfaceAlt,
+            Padding = new Padding(14, 12, 14, 12),
+            Margin = new Padding(0, 12, 0, 12)
+        };
+        totalRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        totalRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        totalRow.Controls.Add(new Label
+        {
+            Text = "Total a pagar",
+            Font = ThemeTypography.Strong,
+            ForeColor = ThemeColors.InkSoft,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        }, 0, 0);
+        totalAmountLabel.Anchor = AnchorStyles.Right;
+        totalRow.Controls.Add(totalAmountLabel, 1, 0);
+        footerStack.Controls.Add(totalRow);
+
+        // Selector de método de pago por botones
+        footerStack.Controls.Add(new Label
+        {
+            Text = "Método de pago",
+            Font = ThemeTypography.Small,
+            ForeColor = ThemeColors.InkSoft,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 6)
+        });
+
+        var methodsFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            WrapContents = true,
+            BackColor = ThemeColors.Surface,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        foreach (var method in Enum.GetValues<PaymentMethod>())
+        {
+            var m = method;
+            var btn = new SigerButton(PaymentApiService.FormatMethod(m), SigerButtonVariant.Secondary)
+            {
+                Height = 38,
+                MinimumSize = new Size(106, 38),
+                Margin = new Padding(0, 0, 8, 6)
+            };
+            btn.Click += (_, _) => SelectPaymentMethod(m);
+            methodButtons[m] = btn;
+            methodsFlow.Controls.Add(btn);
+        }
+        footerStack.Controls.Add(methodsFlow);
+
+        referenceInput.Dock = DockStyle.Top;
+        referenceInput.Margin = new Padding(0, 0, 0, 12);
+        footerStack.Controls.Add(referenceInput);
+
+        confirmPaymentButton.Dock = DockStyle.Top;
+        footerStack.Controls.Add(confirmPaymentButton);
+
+        reconcileButton.Dock = DockStyle.Top;
+        reconcileButton.Margin = new Padding(0, 8, 0, 0);
+        footerStack.Controls.Add(reconcileButton);
+
+        layout.Controls.Add(footerStack, 0, 2);
+        card.Controls.Add(layout);
+        return card;
     }
 
     private void SetBusy(bool busy)
     {
-        candidateOrdersCombo.Enabled = orderIdInput.Enabled = loadByIdButton.Enabled =
-            refreshCandidatesButton.Enabled = detailsGrid.Enabled = !busy;
-        progress.Visible = busy;
+        searchInput.Enabled = refreshButton.Enabled = accountsGrid.Enabled = referenceInput.Enabled = !busy;
+        foreach (var btn in methodButtons.Values)
+            btn.Enabled = !busy;
+        reconcileButton.Enabled = !busy;
+        UpdateCheckoutState();
         UseWaitCursor = busy;
-        UpdateViewState();
-    }
-
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
-
-    private sealed record OrderComboItem(OrderDto Order, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
-    private sealed record MethodComboItem(PaymentMethod Method, string Label)
-    {
-        public override string ToString() => Label;
     }
 }

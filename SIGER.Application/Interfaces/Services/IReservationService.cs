@@ -9,7 +9,8 @@ public interface IReservationService
 {
     Task<Result<ReservationDto>> CreateAsync(CreateReservationRequestDto request, CancellationToken cancellationToken = default);
     Task<Result<ReservationDto>> GetByIdAsync(long id, CancellationToken cancellationToken = default);
-    Task<Result<PaginatedResult<ReservationDto>>> GetPagedAsync(int pageNumber, int pageSize, long? userId = null, long? tableId = null, ReservationStatus? status = null, CancellationToken cancellationToken = default);
+    Task<Result<PaginatedResult<ReservationDto>>> GetPagedAsync(int pageNumber, int pageSize, long? userId = null, long? tableId = null,
+        ReservationStatus? status = null, CancellationToken cancellationToken = default, DateTimeOffset? startDate = null);
     Task<Result<ReservationDto>> UpdateAsync(long id, UpdateReservationRequestDto request, CancellationToken cancellationToken = default);
     Task<Result> ChangeStatusAsync(long id, UpdateReservationStatusRequestDto request, CancellationToken cancellationToken = default);
     Task<Result<OrderDto>> GetReservationOrderAsync(long id, CancellationToken cancellationToken = default);

@@ -16,7 +16,8 @@ public interface IOrderService
         long? tableId = null,
         OrderStatus? status = null,
         long? orderId = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool eligibleForPayment = false);
     Task<Result<OrderDto>> AddItemAsync(long orderId, AddOrderItemRequestDto request, CancellationToken cancellationToken = default);
     Task<Result<OrderDto>> UpdateItemAsync(long orderId, UpdateOrderItemRequestDto request, CancellationToken cancellationToken = default);
     Task<Result<OrderDto>> RemoveItemAsync(long orderId, long orderDetailId, CancellationToken cancellationToken = default);

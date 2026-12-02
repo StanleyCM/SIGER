@@ -1,80 +1,115 @@
-using System.Globalization;
 using System.Net;
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Orders;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Services;
 using SIGER.Domain.Enums;
 
 namespace SIGER.Desktop.Forms.Kitchen;
 
+/// <summary>
+/// Kitchen Display System (KDS) por tarjetas grandes, legible a distancia y con acciones directas en cada comanda.
+/// </summary>
 internal sealed class KitchenOrdersForm : UserControl
 {
     private readonly KitchenApiService kitchen;
 
-    // Toolbar & filters
-    private readonly ComboBox statusFilterCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
-    private readonly Button refreshButton = DesktopTheme.Button("&Actualizar cola", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button verifyUncertainButton = DesktopTheme.Button("&Consultar estado actualizado", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label summaryLabel = DesktopTheme.Label("Cargando órdenes de cocina…", DesktopTheme.Small, DesktopTheme.Muted);
-
-    // Feedback & progress
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
-
-    // Master orders grid
-    private readonly DataGridView ordersGrid = new();
-
-    // Selected order detail card
-    private readonly Label selectedOrderTitle = DesktopTheme.Label("Selecciona una orden de la cola", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly Label selectedOrderMeta = DesktopTheme.Label("", DesktopTheme.Strong, DesktopTheme.Muted);
-    private readonly Label selectedOrderNotes = DesktopTheme.Label("", DesktopTheme.Body, DesktopTheme.Ink);
-    private readonly Label selectedOrderGuidance = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Muted);
-    private readonly Button startPreparationButton = DesktopTheme.Button("&Iniciar preparación", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button markReadyButton = DesktopTheme.Button("&Marcar como lista", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly DataGridView detailsGrid = new();
+    private readonly SigerTabBar filterTabs = new();
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary)
+    {
+        LeadingIcon = SigerIcon.Refresh,
+        Height = 38,
+        MinimumSize = new Size(118, 38),
+        Padding = new Padding(14, 4, 14, 4)
+    };
+    private readonly SigerButton verifyUncertainButton = new("Verificar estado", SigerButtonVariant.Secondary)
+    {
+        Height = 38,
+        MinimumSize = new Size(136, 38),
+        Visible = false
+    };
+    private readonly Label summaryLabel = new()
+    {
+        Text = "Cargando comandas…",
+        Font = ThemeTypography.Small,
+        ForeColor = ThemeColors.Muted,
+        AutoSize = true
+    };
+    private readonly SigerBanner feedback = new();
+    private readonly SigerScrollFlowPanel cardsBoard = new()
+    {
+        MinCardWidth = 310,
+        MaxCardWidth = 420,
+        CardGap = 14
+    };
+    private readonly SigerEmptyState emptyState = new(
+        "Sin comandas pendientes",
+        "Las órdenes que envíe el salón aparecerán aquí automáticamente.",
+        SigerIcon.Kitchen)
+    {
+        Dock = DockStyle.Top,
+        Visible = false
+    };
 
     private IReadOnlyList<OrderDto> allKitchenOrders = [];
-    private IReadOnlyList<OrderDto> filteredOrders = [];
-    private OrderDto? selectedOrder;
+    private OrderStatus? activeStatusFilter;
     private long? uncertainOrderId;
-    private bool suppressSelectionChanged;
+    private bool hasLoaded;
+    private bool showingSkeletons;
     private CancellationTokenSource? pendingOperation;
 
     internal KitchenOrdersForm(KitchenApiService kitchen)
     {
         this.kitchen = kitchen;
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        PopulateStatusFilter();
-
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildToolbar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Operación de cocina en curso"));
-        root.Controls.Add(BuildOrdersCard());
-        root.Controls.Add(BuildDetailCard());
-        Controls.Add(root);
-
-        statusFilterCombo.SelectedIndexChanged += (_, _) => ApplyFilterAndBind(selectedOrder?.Id);
-        refreshButton.Click += async (_, _) => await RefreshOrdersAsync(selectedOrder?.Id);
-        verifyUncertainButton.Click += async (_, _) => await VerifyUncertainOrderAsync();
-        startPreparationButton.Click += async (_, _) => await TransitionSelectedOrderAsync(OrderStatus.InPreparation);
-        markReadyButton.Click += async (_, _) => await TransitionSelectedOrderAsync(OrderStatus.Ready);
-
-        ordersGrid.SelectionChanged += (_, _) =>
+        filterTabs.SetTabs("Todas", "Pendientes", "En preparación", "Listas");
+        filterTabs.SelectedIndexChanged += (_, idx) =>
         {
-            if (suppressSelectionChanged) return;
-            selectedOrder = ordersGrid.CurrentRow?.Tag as OrderDto;
-            UpdateSelectedOrderPanel();
+            activeStatusFilter = idx switch
+            {
+                1 => OrderStatus.Pending,
+                2 => OrderStatus.InPreparation,
+                3 => OrderStatus.Ready,
+                _ => null
+            };
+            RenderCards();
         };
 
-        UpdateSelectedOrderPanel();
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        root.Controls.Add(BuildTopBar(), 0, 0);
+        root.Controls.Add(filterTabs, 0, 1);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 2);
+
+        var boardHost = new Panel { Dock = DockStyle.Fill, BackColor = ThemeColors.Canvas, Margin = Padding.Empty };
+        boardHost.Controls.Add(cardsBoard);
+        boardHost.Controls.Add(emptyState);
+        root.Controls.Add(boardHost, 0, 3);
+        Controls.Add(root);
+
+        refreshButton.Click += async (_, _) => await RefreshOrdersAsync();
+        verifyUncertainButton.Click += async (_, _) => await VerifyUncertainOrderAsync();
     }
 
     protected override void Dispose(bool disposing)
@@ -90,20 +125,32 @@ internal sealed class KitchenOrdersForm : UserControl
     internal async Task RefreshOrdersAsync(long? preferredOrderId = null)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        Form1.CancelOperationalRead(this);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!hasLoaded && allKitchenOrders.Count == 0)
+            ShowSkeletons();
 
         try
         {
-            await LoadQueueCoreAsync(preferredOrderId ?? selectedOrder?.Id, cts.Token);
+            await LoadKitchenOrdersAsync(cts.Token, forceRender: true);
+            if (cts.IsCancellationRequested || IsDisposed) return;
+            uncertainOrderId = null;
+            verifyUncertainButton.Visible = false;
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && showingSkeletons) ClearSkeletons();
+        }
         catch (ApiException error)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (showingSkeletons) ClearSkeletons();
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -112,122 +159,133 @@ internal sealed class KitchenOrdersForm : UserControl
         }
     }
 
-    private async Task LoadQueueCoreAsync(long? preferredOrderId, CancellationToken token)
+    internal Task SynchronizeAsync(CancellationToken token) =>
+        pendingOperation is null ? LoadKitchenOrdersAsync(token, forceRender: false) : Task.CompletedTask;
+
+    private async Task LoadKitchenOrdersAsync(CancellationToken token, bool forceRender)
     {
-        var loaded = await kitchen.GetOrdersAsync(token);
+        var orders = await kitchen.GetOrdersAsync(token);
         if (token.IsCancellationRequested || IsDisposed) return;
-
-        allKitchenOrders = loaded.ToArray();
-        var pendingCount = allKitchenOrders.Count(o => o.Status == OrderStatus.Pending);
-        var inPrepCount = allKitchenOrders.Count(o => o.Status == OrderStatus.InPreparation);
-        var readyCount = allKitchenOrders.Count(o => o.Status == OrderStatus.Ready);
-        summaryLabel.Text =
-            $"Cola activa: {allKitchenOrders.Count} · Pendientes: {pendingCount} · En preparación: {inPrepCount} · Listas: {readyCount}";
-
-        ApplyFilterAndBind(preferredOrderId);
+        var next = orders.Where(o => o.Status is OrderStatus.Pending or OrderStatus.InPreparation or OrderStatus.Ready)
+            .OrderBy(o => o.Status switch
+            {
+                OrderStatus.Pending => 0,
+                OrderStatus.InPreparation => 1,
+                _ => 2
+            })
+            .ThenBy(o => o.OrderDateTime).ThenBy(o => o.Id).ToArray();
+        if (hasLoaded && !forceRender && OrderApiService.SameOrders(allKitchenOrders, next)) return;
+        hasLoaded = true;
+        showingSkeletons = false;
+        allKitchenOrders = next;
+        UpdateTabCounters();
+        RenderCards();
     }
 
-    private async Task VerifyUncertainOrderAsync()
+    private void ShowSkeletons()
     {
-        var targetId = uncertainOrderId ?? selectedOrder?.Id;
-        uncertainOrderId = null;
-        await RefreshOrdersAsync(targetId);
-        if (IsDisposed) return;
-
-        if (targetId.HasValue && allKitchenOrders.FirstOrDefault(o => o.Id == targetId.Value) is { } updated)
+        if (showingSkeletons || IsDisposed) return;
+        showingSkeletons = true;
+        var cardW = cardsBoard.ComputeCardWidth();
+        var cardH = ThemeMetrics.Scale(224, DeviceDpi);
+        cardsBoard.BeginUpdate();
+        try
         {
-            ShowFeedback(
-                $"Estado verificado en servidor: la Orden #{updated.Id} está «{OrderApiService.FormatStatus(updated.Status)}».",
-                isError: false);
+            emptyState.Visible = false;
+            cardsBoard.Visible = true;
+            while (cardsBoard.CardControls.Count > 0)
+                cardsBoard.CardControls[cardsBoard.CardControls.Count - 1].Dispose();
+            for (var i = 0; i < 4; i++)
+                cardsBoard.CardControls.Add(new ProductSkeletonCard(cardW, cardH, SigerCardSkeletonVariant.KitchenTicket));
         }
-        else if (targetId.HasValue)
+        finally
         {
-            ShowFeedback(
-                $"Se actualizó la cola de cocina. La Orden #{targetId.Value} ya no se encuentra en la cola activa.",
-                isError: false);
+            cardsBoard.EndUpdate(resetScroll: true);
         }
     }
 
-    private async Task TransitionSelectedOrderAsync(OrderStatus targetStatus)
+    private void ClearSkeletons()
     {
-        if (pendingOperation is not null || selectedOrder is not { } current) return;
-
-        if (uncertainOrderId == current.Id)
+        showingSkeletons = false;
+        cardsBoard.BeginUpdate();
+        try
         {
-            ShowFeedback(
-                $"La última solicitud para la Orden #{current.Id} quedó incierta por red. Pulsa «Consultar estado actualizado» antes de repetir la acción.",
-                isError: true);
-            verifyUncertainButton.Focus();
-            return;
+            while (cardsBoard.CardControls.Count > 0)
+                cardsBoard.CardControls[cardsBoard.CardControls.Count - 1].Dispose();
         }
-
-        if (targetStatus == OrderStatus.InPreparation && !KitchenApiService.CanStartPreparation(current.Status))
+        finally
         {
-            ShowFeedback("Solo se puede iniciar preparación cuando la orden está Pendiente.", isError: true);
-            return;
+            cardsBoard.EndUpdate(resetScroll: false);
         }
-        if (targetStatus == OrderStatus.Ready && !KitchenApiService.CanMarkReady(current.Status))
-        {
-            ShowFeedback("Solo se puede marcar como Lista cuando la orden está En preparación.", isError: true);
-            return;
-        }
+    }
 
+    private async Task TransitionOrderAsync(OrderDto order, OrderStatus targetStatus)
+    {
+        if (pendingOperation is not null) return;
+        var allowed = targetStatus == OrderStatus.InPreparation
+            ? KitchenApiService.CanStartPreparation(order.Status)
+            : KitchenApiService.CanMarkReady(order.Status);
+        if (!allowed) return;
+
+        Form1.CancelOperationalRead(this);
         using var cts = new CancellationTokenSource();
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
 
         try
         {
             var updated = targetStatus == OrderStatus.InPreparation
-                ? await kitchen.MarkInPreparationAsync(current.Id, current.Status, cts.Token)
-                : await kitchen.MarkReadyAsync(current.Id, current.Status, cts.Token);
+                ? await kitchen.MarkInPreparationAsync(order.Id, order.Status, cts.Token)
+                : await kitchen.MarkReadyAsync(order.Id, order.Status, cts.Token);
 
             if (cts.IsCancellationRequested || IsDisposed) return;
 
             uncertainOrderId = null;
-            ReplaceOrReloadOrder(updated);
-            await LoadQueueCoreAsync(updated.Id, cts.Token);
+            verifyUncertainButton.Visible = false;
 
-            var actionLabel = targetStatus == OrderStatus.InPreparation
-                ? "pasó a «En preparación»"
-                : "quedó marcada como «Lista para servir»";
-            ShowFeedback($"Orden #{updated.Id} {actionLabel}.", isError: false);
+            var refreshed = await kitchen.GetOrdersAsync(cts.Token);
+            if (cts.IsCancellationRequested || IsDisposed) return;
+
+            allKitchenOrders = refreshed
+                .Where(o => o.Status is OrderStatus.Pending or OrderStatus.InPreparation or OrderStatus.Ready)
+                .OrderBy(o => o.Status switch
+                {
+                    OrderStatus.Pending => 0,
+                    OrderStatus.InPreparation => 1,
+                    OrderStatus.Ready => 2,
+                    _ => 3
+                })
+                .ThenBy(o => o.OrderDateTime)
+                .ToArray();
+
+            UpdateTabCounters();
+            RenderCards();
+
+            var msg = targetStatus == OrderStatus.InPreparation
+                ? $"Orden #{updated.Id} en preparación."
+                : $"Orden #{updated.Id} marcada como lista para servir.";
+            feedback.ShowMessage(msg, SigerBannerTone.Success);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (ApiException error)
         {
             if (cts.IsCancellationRequested || IsDisposed) return;
-
-            if (error.StatusCode == HttpStatusCode.Conflict)
+            if (error.StatusCode is null)
             {
-                try
-                {
-                    await LoadQueueCoreAsync(current.Id, cts.Token);
-                    if (!cts.IsCancellationRequested && !IsDisposed)
-                    {
-                        ShowFeedback(
-                            $"La Orden #{current.Id} cambió de estado en el servidor. Se recargó la cola para que revises su estado actual sin repetir la escritura.",
-                            isError: true);
-                        return;
-                    }
-                }
-                catch (ApiException)
-                {
-                    // Keep original conflict message if refresh also fails.
-                }
-                catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
+                uncertainOrderId = order.Id;
+                verifyUncertainButton.Visible = true;
+                feedback.ShowMessage($"No se confirmó el cambio de la orden #{order.Id}. Pulsa «Verificar estado».", SigerBannerTone.Warning);
             }
-            else if (error.StatusCode is null || (int)error.StatusCode.Value >= 500)
+            else if (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
             {
-                uncertainOrderId = current.Id;
-                ShowFeedback(
-                    $"{error.Message} No se confirmó si el cambio de estado de la Orden #{current.Id} se aplicó. Usa «Consultar estado actualizado» antes de volver a intentarlo.",
-                    isError: true);
-                return;
+                feedback.ShowMessage(error.Message, SigerBannerTone.Warning);
+                await ReloadAfterConflictAsync(cts.Token);
             }
-
-            ShowFeedback(error.Message, isError: true);
+            else
+            {
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -236,260 +294,282 @@ internal sealed class KitchenOrdersForm : UserControl
         }
     }
 
-    private void ReplaceOrReloadOrder(OrderDto updated)
+    private async Task VerifyUncertainOrderAsync()
     {
-        if (!KitchenApiService.IsKitchenQueueStatus(updated.Status))
-        {
-            allKitchenOrders = allKitchenOrders.Where(o => o.Id != updated.Id).ToArray();
-        }
-        else
-        {
-            var list = allKitchenOrders.ToList();
-            var index = list.FindIndex(o => o.Id == updated.Id);
-            if (index >= 0) list[index] = updated;
-            else list.Add(updated);
-            allKitchenOrders = list.OrderBy(o => o.OrderDateTime).ThenBy(o => o.Id).ToArray();
-        }
-
-        ApplyFilterAndBind(updated.Id);
+        if (pendingOperation is not null || !uncertainOrderId.HasValue) return;
+        await RefreshOrdersAsync(uncertainOrderId.Value);
     }
 
-    private Control BuildToolbar()
+    private async Task ReloadAfterConflictAsync(CancellationToken token)
     {
-        var bar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
-            Margin = new Padding(0, 0, 0, 12)
-        };
-
-        var filterLabel = DesktopTheme.Label("Estado:", DesktopTheme.Small, DesktopTheme.Muted);
-        filterLabel.Margin = new Padding(0, 11, 8, 0);
-        statusFilterCombo.AccessibleName = "Filtrar órdenes de cocina por estado";
-        statusFilterCombo.Margin = new Padding(0, 6, 16, 6);
-        refreshButton.Margin = new Padding(0, 0, 10, 0);
-        verifyUncertainButton.Margin = new Padding(0, 0, 16, 0);
-        verifyUncertainButton.Visible = false;
-        summaryLabel.Margin = new Padding(0, 11, 0, 0);
-
-        bar.Controls.Add(filterLabel);
-        bar.Controls.Add(statusFilterCombo);
-        bar.Controls.Add(refreshButton);
-        bar.Controls.Add(verifyUncertainButton);
-        bar.Controls.Add(summaryLabel);
-        return bar;
-    }
-
-    private Control BuildOrdersCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
-
-        var heading = DesktopTheme.Label("1. Cola operativa de órdenes en cocina", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
-
-        ConfigureGrid(ordersGrid, "Cola de órdenes de cocina", 210);
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "OrderId", HeaderText = "Orden", FillWeight = 12 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Table", HeaderText = "Mesa", FillWeight = 15 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "DateTime", HeaderText = "Fecha y hora", FillWeight = 22 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado actual", FillWeight = 18 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ItemsCount", HeaderText = "Productos", FillWeight = 12 });
-        ordersGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Notes", HeaderText = "Observaciones generales", FillWeight = 31 });
-
-        card.Controls.Add(ordersGrid);
-        return card;
-    }
-
-    private Control BuildDetailCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        selectedOrderTitle.Margin = new Padding(0, 0, 0, 4);
-        selectedOrderMeta.Margin = new Padding(0, 0, 0, 6);
-        selectedOrderNotes.MaximumSize = new Size(880, 0);
-        selectedOrderNotes.Margin = new Padding(0, 0, 0, 6);
-        selectedOrderGuidance.MaximumSize = new Size(880, 0);
-        selectedOrderGuidance.Margin = new Padding(0, 0, 0, 12);
-
-        card.Controls.Add(selectedOrderTitle);
-        card.Controls.Add(selectedOrderMeta);
-        card.Controls.Add(selectedOrderNotes);
-        card.Controls.Add(selectedOrderGuidance);
-
-        var actionsBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 12)
-        };
-        startPreparationButton.Margin = new Padding(0, 0, 10, 6);
-        markReadyButton.Margin = new Padding(0, 0, 0, 6);
-        actionsBar.Controls.Add(startPreparationButton);
-        actionsBar.Controls.Add(markReadyButton);
-        card.Controls.Add(actionsBar);
-
-        var detailsHeading = DesktopTheme.Label("Productos solicitados y notas de preparación", DesktopTheme.Strong, DesktopTheme.Ink);
-        detailsHeading.Margin = new Padding(0, 0, 0, 8);
-        card.Controls.Add(detailsHeading);
-
-        ConfigureGrid(detailsGrid, "Productos solicitados de la orden seleccionada", 180);
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Product", HeaderText = "Producto solicitado", FillWeight = 38 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Quantity", HeaderText = "Cantidad", FillWeight = 14 });
-        detailsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Note", HeaderText = "Nota de preparación del producto", FillWeight = 48 });
-        card.Controls.Add(detailsGrid);
-
-        return card;
-    }
-
-    private static void ConfigureGrid(DataGridView grid, string accessibleName, int height) =>
-        DesktopTheme.ConfigureGrid(grid, accessibleName, height);
-
-    private void PopulateStatusFilter()
-    {
-        statusFilterCombo.Items.Clear();
-        statusFilterCombo.Items.Add(new StatusFilterItem(null, "Todas las órdenes de cocina"));
-        statusFilterCombo.Items.Add(new StatusFilterItem(OrderStatus.Pending, "Pendientes"));
-        statusFilterCombo.Items.Add(new StatusFilterItem(OrderStatus.InPreparation, "En preparación"));
-        statusFilterCombo.Items.Add(new StatusFilterItem(OrderStatus.Ready, "Listas para servir"));
-        statusFilterCombo.SelectedIndex = 0;
-    }
-
-    private void ApplyFilterAndBind(long? preferredOrderId)
-    {
-        var filterStatus = (statusFilterCombo.SelectedItem as StatusFilterItem)?.Status;
-        filteredOrders = filterStatus.HasValue
-            ? allKitchenOrders.Where(o => o.Status == filterStatus.Value).ToArray()
-            : allKitchenOrders;
-
-        suppressSelectionChanged = true;
         try
         {
-            ordersGrid.Rows.Clear();
-            int selectedIndex = -1;
-            for (var i = 0; i < filteredOrders.Count; i++)
-            {
-                var order = filteredOrders[i];
-                var tableText = order.TableNumber.HasValue
-                    ? $"Mesa #{order.TableNumber.Value:00}"
-                    : order.TableId.HasValue ? $"Mesa #{order.TableId.Value}" : "Para llevar";
-                var totalUnits = order.Details.Sum(d => d.Quantity);
-                var rowIndex = ordersGrid.Rows.Add(
-                    $"#{order.Id}",
-                    tableText,
-                    order.OrderDateTime.ToLocalTime().ToString("g", CultureInfo.CurrentCulture),
-                    OrderApiService.FormatStatus(order.Status),
-                    $"{order.Details.Count} lín. ({totalUnits} u.)",
-                    string.IsNullOrWhiteSpace(order.Notes) ? "—" : order.Notes);
-                ordersGrid.Rows[rowIndex].Tag = order;
-                if (preferredOrderId.HasValue && order.Id == preferredOrderId.Value)
-                    selectedIndex = rowIndex;
-            }
+            var refreshed = await kitchen.GetOrdersAsync(token);
+            if (token.IsCancellationRequested || IsDisposed) return;
+            allKitchenOrders = refreshed
+                .Where(o => o.Status is OrderStatus.Pending or OrderStatus.InPreparation or OrderStatus.Ready)
+                .ToArray();
+            UpdateTabCounters();
+            RenderCards();
+        }
+        catch { }
+    }
 
-            if (selectedIndex < 0 && filteredOrders.Count > 0)
-                selectedIndex = 0;
+    private void UpdateTabCounters()
+    {
+        var pending = allKitchenOrders.Count(o => o.Status == OrderStatus.Pending);
+        var inPrep = allKitchenOrders.Count(o => o.Status == OrderStatus.InPreparation);
+        var ready = allKitchenOrders.Count(o => o.Status == OrderStatus.Ready);
 
-            if (selectedIndex >= 0)
+        filterTabs.UpdateTabText(0, $"Todas ({allKitchenOrders.Count})");
+        filterTabs.UpdateTabText(1, $"Pendientes ({pending})");
+        filterTabs.UpdateTabText(2, $"En preparación ({inPrep})");
+        filterTabs.UpdateTabText(3, $"Listas ({ready})");
+        summaryLabel.Text = $"{pending} pendientes · {inPrep} en preparación · {ready} listas · Actualizado {DateTime.Now:t}";
+    }
+
+    private void RenderCards()
+    {
+        var cardWidth = cardsBoard.ComputeCardWidth();
+        cardsBoard.BeginUpdate();
+        try
+        {
+            while (cardsBoard.CardControls.Count > 0)
+                cardsBoard.CardControls[cardsBoard.CardControls.Count - 1].Dispose();
+
+            var visible = activeStatusFilter is { } status
+                ? allKitchenOrders.Where(o => o.Status == status).ToArray()
+                : allKitchenOrders;
+
+            emptyState.Visible = visible.Count == 0;
+            cardsBoard.Visible = visible.Count > 0;
+
+            foreach (var order in visible)
             {
-                ordersGrid.ClearSelection();
-                ordersGrid.Rows[selectedIndex].Selected = true;
-                ordersGrid.CurrentCell = ordersGrid.Rows[selectedIndex].Cells[0];
-                selectedOrder = filteredOrders[selectedIndex];
-            }
-            else
-            {
-                selectedOrder = null;
+                var card = BuildTicketCard(order);
+                card.Width = cardWidth;
+                if (card.AutoSize && card.MaximumSize.Width > 0)
+                {
+                    card.MinimumSize = new Size(cardWidth, card.MinimumSize.Height);
+                    card.MaximumSize = new Size(cardWidth, 0);
+                }
+                cardsBoard.CardControls.Add(card);
             }
         }
         finally
         {
-            suppressSelectionChanged = false;
+            cardsBoard.EndUpdate(resetScroll: false);
         }
-
-        UpdateSelectedOrderPanel();
     }
 
-    private void UpdateSelectedOrderPanel()
+    private Control BuildTicketCard(OrderDto order)
     {
-        var busy = pendingOperation is not null;
-        verifyUncertainButton.Visible = uncertainOrderId.HasValue;
-        verifyUncertainButton.Enabled = !busy && uncertainOrderId.HasValue;
-
-        detailsGrid.Rows.Clear();
-        if (selectedOrder is not { } order)
+        var (accentColor, badgeTone, statusLabel) = order.Status switch
         {
-            selectedOrderTitle.Text = "Selecciona una orden de la cola";
-            selectedOrderMeta.Text = "Sin orden seleccionada.";
-            selectedOrderNotes.Text = "Observaciones generales: —";
-            selectedOrderGuidance.Text = "Las órdenes operativas avanzan de Pendiente a En preparación y luego a Lista para servir. Las preórdenes Web no entran a esta cola.";
-            startPreparationButton.Enabled = false;
-            markReadyButton.Enabled = false;
-            return;
-        }
-
-        var tableText = order.TableNumber.HasValue
-            ? $"Mesa #{order.TableNumber.Value:00}"
-            : order.TableId.HasValue ? $"Mesa #{order.TableId.Value}" : "Para llevar";
-        selectedOrderTitle.Text = $"Orden #{order.Id} · {tableText}";
-        selectedOrderMeta.Text =
-            $"Estado actual: {OrderApiService.FormatStatus(order.Status)}   |   " +
-            $"Recibida: {order.OrderDateTime.ToLocalTime():g}   |   " +
-            $"Versión: {order.Version}";
-        selectedOrderNotes.Text = string.IsNullOrWhiteSpace(order.Notes)
-            ? "Observaciones generales: Sin observaciones."
-            : $"Observaciones generales: {order.Notes}";
-
-        selectedOrderGuidance.Text = order.Status switch
-        {
-            OrderStatus.Pending =>
-                "Orden pendiente de iniciar: pulsa «Iniciar preparación» cuando cocina comience a trabajarla.",
-            OrderStatus.InPreparation =>
-                "Orden en preparación: pulsa «Marcar como lista» cuando todos los productos estén terminados para que el mesero pueda servirla.",
-            OrderStatus.Ready =>
-                "Orden lista para servir: el mesero es responsable de entregarla en mesa y marcarla como Servida.",
-            _ => ""
+            OrderStatus.Pending => (ThemeColors.Warning, SigerBadgeTone.Warning, "Pendiente"),
+            OrderStatus.InPreparation => (ThemeColors.Terracotta, SigerBadgeTone.Accent, "En preparación"),
+            OrderStatus.Ready => (ThemeColors.Olive, SigerBadgeTone.Success, "Lista"),
+            _ => (ThemeColors.Muted, SigerBadgeTone.Neutral, OrderApiService.FormatStatus(order.Status))
         };
 
-        foreach (var detail in order.Details)
+        var card = new SigerCard
         {
-            detailsGrid.Rows.Add(
-                detail.ProductName,
-                detail.Quantity.ToString(CultureInfo.InvariantCulture),
-                string.IsNullOrWhiteSpace(detail.Note) ? "Sin nota" : detail.Note);
+            Width = 340,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(340, 220),
+            MaximumSize = new Size(340, 0),
+            CornerRadius = ThemeMetrics.RadiusMd,
+            BorderColor = accentColor,
+            Padding = new Padding(16, 14, 16, 14),
+            Margin = new Padding(0, 0, 14, 14)
+        };
+
+        var stack = DesktopTheme.Stack();
+        stack.Dock = DockStyle.Top;
+        stack.BackColor = ThemeColors.Surface;
+
+        // Barra superior de estado
+        var topStrip = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 4,
+            BackColor = accentColor,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        stack.Controls.Add(topStrip);
+
+        // Encabezado: Mesa / Para llevar + Badge
+        var head = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.Surface,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var destination = order.Type == OrderType.TakeAway
+            ? "Para llevar"
+            : order.TableNumber.HasValue ? $"Mesa {order.TableNumber.Value:00}" : "Salón";
+
+        var titleLbl = new Label
+        {
+            Text = destination,
+            Font = ThemeTypography.KdsTitle,
+            ForeColor = ThemeColors.Ink,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        };
+        var badge = new SigerStatusBadge(statusLabel, badgeTone) { Anchor = AnchorStyles.Right };
+        head.Controls.Add(titleLbl, 0, 0);
+        head.Controls.Add(badge, 1, 0);
+        stack.Controls.Add(head);
+
+        // Metadatos: Orden # + hora / tiempo transcurrido
+        var meta = new Label
+        {
+            Text = $"Orden #{order.Id}  ·  {DesktopFormat.TimeShort(order.OrderDateTime)}  ·  {DesktopFormat.ElapsedLabel(order.OrderDateTime)}",
+            Font = ThemeTypography.Small,
+            ForeColor = ThemeColors.Muted,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        stack.Controls.Add(meta);
+
+        // Separador sutil
+        stack.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = ThemeColors.Line, Margin = new Padding(0, 0, 0, 10) });
+
+        // Todos los productos de la comanda (nunca truncar ni ocultar)
+        foreach (var item in order.Details)
+        {
+            var itemLabel = new Label
+            {
+                Text = $"{item.Quantity}×  {item.ProductName}",
+                Font = ThemeTypography.KdsItem,
+                ForeColor = ThemeColors.Ink,
+                AutoSize = true,
+                MaximumSize = new Size(304, 0),
+                Margin = new Padding(0, 0, 0, string.IsNullOrWhiteSpace(item.Note) ? 6 : 2)
+            };
+            stack.Controls.Add(itemLabel);
+
+            if (!string.IsNullOrWhiteSpace(item.Note))
+            {
+                var noteBox = new Label
+                {
+                    Text = $"Nota: {item.Note.Trim()}",
+                    Font = ThemeTypography.Small,
+                    ForeColor = ThemeColors.Warning,
+                    BackColor = ThemeColors.WarningSurface,
+                    Padding = new Padding(6, 3, 6, 3),
+                    AutoSize = true,
+                    MaximumSize = new Size(304, 0),
+                    Margin = new Padding(14, 0, 0, 8)
+                };
+                stack.Controls.Add(noteBox);
+            }
         }
 
-        var isUncertain = uncertainOrderId == order.Id;
-        startPreparationButton.Enabled = !busy && !isUncertain && KitchenApiService.CanStartPreparation(order.Status);
-        markReadyButton.Enabled = !busy && !isUncertain && KitchenApiService.CanMarkReady(order.Status);
+        if (!string.IsNullOrWhiteSpace(order.Notes))
+        {
+            var generalNote = new Label
+            {
+                Text = $"Observación general: {order.Notes.Trim()}",
+                Font = ThemeTypography.Small,
+                ForeColor = ThemeColors.Warning,
+                BackColor = ThemeColors.WarningSurface,
+                Padding = new Padding(8, 5, 8, 5),
+                AutoSize = true,
+                MaximumSize = new Size(304, 0),
+                Margin = new Padding(0, 4, 0, 10)
+            };
+            stack.Controls.Add(generalNote);
+        }
+
+        // Botón de acción directa según transición permitida
+        if (order.Status == OrderStatus.Pending)
+        {
+            var startBtn = new SigerButton("Iniciar preparación", SigerButtonVariant.Primary)
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                MinimumSize = new Size(0, 42),
+                Margin = new Padding(0, 10, 0, 0)
+            };
+            startBtn.Click += async (_, _) => await TransitionOrderAsync(order, OrderStatus.InPreparation);
+            stack.Controls.Add(startBtn);
+        }
+        else if (order.Status == OrderStatus.InPreparation)
+        {
+            var readyBtn = new SigerButton("Marcar como lista", SigerButtonVariant.Positive)
+            {
+                LeadingIcon = SigerIcon.Check,
+                Dock = DockStyle.Top,
+                Height = 42,
+                MinimumSize = new Size(0, 42),
+                Margin = new Padding(0, 10, 0, 0)
+            };
+            readyBtn.Click += async (_, _) => await TransitionOrderAsync(order, OrderStatus.Ready);
+            stack.Controls.Add(readyBtn);
+        }
+        else if (order.Status == OrderStatus.Ready)
+        {
+            var readyHint = new Label
+            {
+                Text = "Lista para que el mesero la sirva.",
+                Font = ThemeTypography.Small,
+                ForeColor = ThemeColors.Success,
+                AutoSize = true,
+                Margin = new Padding(0, 10, 0, 0)
+            };
+            stack.Controls.Add(readyHint);
+        }
+
+        card.Controls.Add(stack);
+        return card;
+    }
+
+    private Control BuildTopBar()
+    {
+        var bar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.Canvas,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        summaryLabel.Anchor = AnchorStyles.Left;
+
+        var actions = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            WrapContents = false,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        verifyUncertainButton.Margin = new Padding(0, 0, 8, 0);
+        actions.Controls.Add(verifyUncertainButton);
+        actions.Controls.Add(refreshButton);
+
+        bar.Controls.Add(summaryLabel, 0, 0);
+        bar.Controls.Add(actions, 1, 0);
+        return bar;
     }
 
     private void SetBusy(bool busy)
     {
-        statusFilterCombo.Enabled = refreshButton.Enabled = ordersGrid.Enabled = detailsGrid.Enabled = !busy;
-        progress.Visible = busy;
+        refreshButton.Enabled = !busy;
+        verifyUncertainButton.Enabled = !busy;
+        cardsBoard.Enabled = !busy;
         UseWaitCursor = busy;
-        UpdateSelectedOrderPanel();
-    }
-
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
-
-    private sealed record StatusFilterItem(OrderStatus? Status, string Label)
-    {
-        public override string ToString() => Label;
     }
 }

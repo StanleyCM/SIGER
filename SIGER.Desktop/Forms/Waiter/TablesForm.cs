@@ -1,32 +1,54 @@
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Tables;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
 using SIGER.Desktop.Services;
 using SIGER.Domain.Enums;
 
 namespace SIGER.Desktop.Forms.Waiter;
 
+/// <summary>
+/// Salón del Mesero por tarjetas visuales de mesas con acciones contextuales directas.
+/// </summary>
 internal sealed class TablesForm : UserControl
 {
     private readonly TableApiService tables;
-    private readonly CheckBox onlyAvailable = new() { Text = "&Solo disponibles", AutoSize = true };
-    private readonly Button refreshButton = DesktopTheme.Button("&Actualizar mesas", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button inspectButton = DesktopTheme.Button("&Consultar mesa", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label summaryLabel = DesktopTheme.Label("Cargando mesas…", DesktopTheme.Small, DesktopTheme.Muted);
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
-    private readonly DataGridView grid = new();
-    private readonly Label selectedTitle = DesktopTheme.Label("Selecciona una mesa", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly Label selectedStatus = DesktopTheme.Label("", DesktopTheme.Strong, DesktopTheme.Muted);
-    private readonly Label selectedDetails = DesktopTheme.Label("", DesktopTheme.Body, DesktopTheme.Ink);
-    private readonly Label selectedHint = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Muted);
-    private readonly Button createOrderButton = DesktopTheme.Button("Crear &orden en esta mesa", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button viewOrdersButton = DesktopTheme.Button("&Ver órdenes de esta mesa", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+
+    private readonly SigerTabBar filterTabs = new();
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary)
+    {
+        LeadingIcon = SigerIcon.Refresh,
+        Height = 38,
+        MinimumSize = new Size(118, 38),
+        Padding = new Padding(14, 4, 14, 4)
+    };
+    private readonly Label summaryLabel = new()
+    {
+        Text = "Cargando mesas…",
+        Font = ThemeTypography.Small,
+        ForeColor = ThemeColors.Muted,
+        AutoSize = true
+    };
+    private readonly SigerBanner feedback = new();
+    private readonly SigerScrollFlowPanel cardsBoard = new()
+    {
+        MinCardWidth = 225,
+        MaxCardWidth = 310,
+        CardGap = 14
+    };
+    private readonly SigerEmptyState emptyState = new(
+        "No hay mesas en este filtro",
+        "Cambia el filtro superior o actualiza para ver todas las mesas del salón.",
+        SigerIcon.Tables)
+    {
+        Dock = DockStyle.Top,
+        Visible = false
+    };
 
     private IReadOnlyList<TableDto> currentTables = [];
-    private TableDto? selectedTable;
+    private TableStatus? statusFilter;
+    private bool hasLoaded;
+    private bool showingSkeletons;
     private CancellationTokenSource? pendingOperation;
-    private bool suppressSelectionChanged;
 
     internal event EventHandler<TableDto>? CreateOrderRequested;
     internal event EventHandler<TableDto>? ViewTableOrdersRequested;
@@ -34,34 +56,53 @@ internal sealed class TablesForm : UserControl
     internal TablesForm(TableApiService tables)
     {
         this.tables = tables;
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildToolbar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Consulta de mesas en curso", maxWidth: 880));
-        root.Controls.Add(BuildMainSplit());
+        filterTabs.SetTabs("Todas", "Disponibles", "Ocupadas", "Reservadas");
+        filterTabs.SelectedIndexChanged += (_, idx) =>
+        {
+            statusFilter = idx switch
+            {
+                1 => TableStatus.Available,
+                2 => TableStatus.Occupied,
+                3 => TableStatus.Reserved,
+                _ => null
+            };
+            RenderCards();
+        };
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        root.Controls.Add(BuildTopBar(), 0, 0);
+        root.Controls.Add(filterTabs, 0, 1);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 2);
+
+        var boardHost = new Panel { Dock = DockStyle.Fill, BackColor = ThemeColors.Canvas, Margin = Padding.Empty };
+        boardHost.Controls.Add(cardsBoard);
+        boardHost.Controls.Add(emptyState);
+        root.Controls.Add(boardHost, 0, 3);
         Controls.Add(root);
 
-        onlyAvailable.CheckedChanged += async (_, _) => await RefreshTablesAsync(selectedTable?.Id);
-        refreshButton.Click += async (_, _) => await RefreshTablesAsync(selectedTable?.Id);
-        inspectButton.Click += async (_, _) => await InspectSelectedTableAsync();
-        createOrderButton.Click += (_, _) =>
-        {
-            if (selectedTable is { Status: TableStatus.Available } table)
-                CreateOrderRequested?.Invoke(this, table);
-        };
-        viewOrdersButton.Click += (_, _) =>
-        {
-            if (selectedTable is { } table)
-                ViewTableOrdersRequested?.Invoke(this, table);
-        };
-        UpdateDetailPanel();
+        refreshButton.Click += async (_, _) => await RefreshTablesAsync();
     }
 
     protected override void Dispose(bool disposing)
@@ -77,31 +118,29 @@ internal sealed class TablesForm : UserControl
     internal async Task RefreshTablesAsync(long? preferredTableId = null)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        Form1.CancelOperationalRead(this);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!hasLoaded && currentTables.Count == 0)
+            ShowSkeletons();
 
         try
         {
-            IReadOnlyCollection<TableDto> loaded = onlyAvailable.Checked
-                ? await tables.GetAvailableAsync(cts.Token)
-                : (await tables.GetPagedAsync(1, 200, cts.Token)).Items;
-
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            currentTables = loaded.OrderBy(t => t.Number).ToArray();
-            BindGrid(preferredTableId ?? selectedTable?.Id);
-            var availableCount = currentTables.Count(t => t.Status == TableStatus.Available);
-            var occupiedCount = currentTables.Count(t => t.Status == TableStatus.Occupied);
-            summaryLabel.Text = onlyAvailable.Checked
-                ? $"Mesas disponibles: {availableCount}"
-                : $"Total: {currentTables.Count} mesas · {availableCount} disponibles · {occupiedCount} ocupadas";
+            await LoadTablesAsync(cts.Token, forceRender: true);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && showingSkeletons) ClearSkeletons();
+        }
         catch (ApiException error)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (showingSkeletons) ClearSkeletons();
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -110,241 +149,250 @@ internal sealed class TablesForm : UserControl
         }
     }
 
-    private async Task InspectSelectedTableAsync()
-    {
-        if (pendingOperation is not null || selectedTable is not { } current) return;
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
+    internal Task SynchronizeAsync(CancellationToken token) =>
+        pendingOperation is null ? LoadTablesAsync(token, forceRender: false) : Task.CompletedTask;
 
+    private async Task LoadTablesAsync(CancellationToken token, bool forceRender)
+    {
+        var next = await tables.GetAllAsync(token);
+        if (token.IsCancellationRequested || IsDisposed || (hasLoaded && !forceRender && TableApiService.SameTables(currentTables, next))) return;
+        hasLoaded = true;
+        showingSkeletons = false;
+        currentTables = next;
+        UpdateCounters();
+        RenderCards();
+    }
+
+    private void ShowSkeletons()
+    {
+        if (showingSkeletons || IsDisposed) return;
+        showingSkeletons = true;
+        var cardW = cardsBoard.ComputeCardWidth();
+        var cardH = ThemeMetrics.Scale(166, DeviceDpi);
+        cardsBoard.BeginUpdate();
         try
         {
-            var refreshed = await tables.GetByIdAsync(current.Id, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            var updatedList = currentTables.Select(t => t.Id == refreshed.Id ? refreshed : t).ToList();
-            if (onlyAvailable.Checked && refreshed.Status != TableStatus.Available)
-                updatedList.RemoveAll(t => t.Id == refreshed.Id);
-            else if (updatedList.All(t => t.Id != refreshed.Id))
-                updatedList.Add(refreshed);
-
-            currentTables = updatedList.OrderBy(t => t.Number).ToArray();
-            selectedTable = refreshed;
-            BindGrid(refreshed.Id);
-            ShowFeedback($"Mesa #{refreshed.Number:00} actualizada ({TableApiService.FormatStatus(refreshed.Status)}).", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            emptyState.Visible = false;
+            cardsBoard.Visible = true;
+            while (cardsBoard.CardControls.Count > 0)
+                cardsBoard.CardControls[cardsBoard.CardControls.Count - 1].Dispose();
+            for (var i = 0; i < 6; i++)
+                cardsBoard.CardControls.Add(new ProductSkeletonCard(cardW, cardH, SigerCardSkeletonVariant.SalonTable));
         }
         finally
         {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
+            cardsBoard.EndUpdate(resetScroll: true);
         }
     }
 
-    private Control BuildToolbar()
+    private void ClearSkeletons()
     {
-        var bar = new FlowLayoutPanel
+        showingSkeletons = false;
+        cardsBoard.BeginUpdate();
+        try
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
-            Margin = new Padding(0, 0, 0, 12)
+            while (cardsBoard.CardControls.Count > 0)
+                cardsBoard.CardControls[cardsBoard.CardControls.Count - 1].Dispose();
+        }
+        finally
+        {
+            cardsBoard.EndUpdate(resetScroll: false);
+        }
+    }
+
+    private void UpdateCounters()
+    {
+        var available = currentTables.Count(t => t.Status == TableStatus.Available);
+        var occupied = currentTables.Count(t => t.Status == TableStatus.Occupied);
+        var reserved = currentTables.Count(t => t.Status == TableStatus.Reserved);
+
+        filterTabs.UpdateTabText(0, $"Todas ({currentTables.Count})");
+        filterTabs.UpdateTabText(1, $"Disponibles ({available})");
+        filterTabs.UpdateTabText(2, $"Ocupadas ({occupied})");
+        filterTabs.UpdateTabText(3, $"Reservadas ({reserved})");
+        summaryLabel.Text = $"{available} disponibles · {occupied} ocupadas · {reserved} reservadas";
+    }
+
+    private void RenderCards()
+    {
+        var cardWidth = cardsBoard.ComputeCardWidth();
+        cardsBoard.BeginUpdate();
+        try
+        {
+            while (cardsBoard.CardControls.Count > 0)
+                cardsBoard.CardControls[cardsBoard.CardControls.Count - 1].Dispose();
+
+            var visible = statusFilter is { } st
+                ? currentTables.Where(t => t.Status == st).ToArray()
+                : currentTables;
+
+            emptyState.Visible = visible.Count == 0;
+            cardsBoard.Visible = visible.Count > 0;
+
+            foreach (var table in visible)
+            {
+                var card = BuildTableCard(table);
+                card.Width = cardWidth;
+                cardsBoard.CardControls.Add(card);
+            }
+        }
+        finally
+        {
+            cardsBoard.EndUpdate(resetScroll: false);
+        }
+    }
+
+    private Control BuildTableCard(TableDto table)
+    {
+        var (tone, borderColor) = table.Status switch
+        {
+            TableStatus.Available => (SigerBadgeTone.Success, ThemeColors.Olive),
+            TableStatus.Occupied => (SigerBadgeTone.Warning, ThemeColors.Warning),
+            TableStatus.Reserved => (SigerBadgeTone.Accent, ThemeColors.WarmBrown),
+            _ => (SigerBadgeTone.Neutral, ThemeColors.LineStrong)
         };
 
-        onlyAvailable.ForeColor = DesktopTheme.Ink;
-        onlyAvailable.Margin = new Padding(0, 10, 18, 6);
-        refreshButton.Margin = new Padding(0, 0, 10, 0);
-        inspectButton.Margin = new Padding(0, 0, 18, 0);
-        summaryLabel.Margin = new Padding(0, 11, 0, 0);
-
-        bar.Controls.Add(onlyAvailable);
-        bar.Controls.Add(refreshButton);
-        bar.Controls.Add(inspectButton);
-        bar.Controls.Add(summaryLabel);
-        return bar;
-    }
-
-    private Control BuildMainSplit()
-    {
-        var split = new TableLayoutPanel
+        var card = new SigerCard
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            RowCount = 1,
+            Width = 236,
+            Height = 166,
+            CornerRadius = ThemeMetrics.RadiusMd,
+            BorderColor = borderColor,
+            Padding = new Padding(16, 14, 16, 14),
+            Margin = new Padding(0, 0, 14, 14)
+        };
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Surface,
             Margin = Padding.Empty
         };
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
-        split.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        split.Controls.Add(BuildGridCard(), 0, 0);
-        split.Controls.Add(BuildDetailCard(), 1, 0);
-        return split;
-    }
-
-    private Control BuildGridCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Fill;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 16, 0);
-
-        var heading = DesktopTheme.Label("Listado de mesas", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 12);
-        card.Controls.Add(heading);
-
-        DesktopTheme.ConfigureGrid(grid, "Mesas del restaurante", 360);
-
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Number", HeaderText = "Mesa", FillWeight = 20 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Capacity", HeaderText = "Capacidad", FillWeight = 22 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Location", HeaderText = "Ubicación", FillWeight = 33 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 25 });
-
-        grid.SelectionChanged += (_, _) =>
+        // Fila 1: Número de mesa + estado
+        var head = new TableLayoutPanel
         {
-            if (suppressSelectionChanged) return;
-            selectedTable = grid.CurrentRow?.Tag as TableDto;
-            UpdateDetailPanel();
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.Surface,
+            Margin = new Padding(0, 0, 0, 6)
         };
+        head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        card.Controls.Add(grid);
+        head.Controls.Add(new Label
+        {
+            Text = $"Mesa {table.Number:00}",
+            Font = ThemeTypography.SectionTitle,
+            ForeColor = ThemeColors.Ink,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        }, 0, 0);
+
+        head.Controls.Add(new SigerStatusBadge(TableApiService.FormatStatus(table.Status), tone)
+        {
+            Anchor = AnchorStyles.Right
+        }, 1, 0);
+
+        layout.Controls.Add(head, 0, 0);
+
+        // Fila 2: Capacidad y ubicación
+        var locationText = string.IsNullOrWhiteSpace(table.Location) ? "Salón principal" : table.Location;
+        var details = new Label
+        {
+            Text = $"{table.Capacity} personas · {locationText}",
+            Font = ThemeTypography.Small,
+            ForeColor = ThemeColors.Muted,
+            AutoSize = true,
+            MaximumSize = new Size(200, 0),
+            Margin = Padding.Empty
+        };
+        layout.Controls.Add(details, 0, 1);
+
+        // Fila 3: Acción contextual única permitida por el estado actual
+        if (table.Status == TableStatus.Available)
+        {
+            var newOrderBtn = new SigerButton("Nueva orden", SigerButtonVariant.Primary)
+            {
+                Dock = DockStyle.Fill,
+                Height = 36,
+                MinimumSize = new Size(0, 36)
+            };
+            newOrderBtn.Click += (_, _) => CreateOrderRequested?.Invoke(this, table);
+            layout.Controls.Add(newOrderBtn, 0, 2);
+        }
+        else if (table.Status == TableStatus.Occupied)
+        {
+            var viewOrdersBtn = new SigerButton("Ver órdenes", SigerButtonVariant.Secondary)
+            {
+                Dock = DockStyle.Fill,
+                Height = 36,
+                MinimumSize = new Size(0, 36)
+            };
+            viewOrdersBtn.Click += (_, _) => ViewTableOrdersRequested?.Invoke(this, table);
+            layout.Controls.Add(viewOrdersBtn, 0, 2);
+        }
+        else if (table.Status == TableStatus.Reserved)
+        {
+            var reservedHint = new Label
+            {
+                Text = "Recibe la reserva en la pestaña Reservaciones.",
+                Font = ThemeTypography.Small,
+                ForeColor = ThemeColors.Terracotta,
+                AutoSize = true,
+                MaximumSize = new Size(200, 0)
+            };
+            layout.Controls.Add(reservedHint, 0, 2);
+        }
+        else
+        {
+            var outLbl = new Label
+            {
+                Text = "No disponible para servicio.",
+                Font = ThemeTypography.Small,
+                ForeColor = ThemeColors.Muted,
+                AutoSize = true
+            };
+            layout.Controls.Add(outLbl, 0, 2);
+        }
+
+        card.Controls.Add(layout);
         return card;
     }
 
-    private Control BuildDetailCard()
+    private Control BuildTopBar()
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(24);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 12) });
-        selectedTitle.Margin = new Padding(0, 0, 0, 6);
-        selectedStatus.Margin = new Padding(0, 0, 0, 16);
-        selectedDetails.MaximumSize = new Size(320, 0);
-        selectedDetails.Margin = new Padding(0, 0, 0, 18);
-        selectedHint.MaximumSize = new Size(320, 0);
-        selectedHint.Margin = new Padding(0, 0, 0, 20);
-
-        createOrderButton.Dock = DockStyle.Fill;
-        createOrderButton.Margin = new Padding(0, 0, 0, 10);
-        viewOrdersButton.Dock = DockStyle.Fill;
-        viewOrdersButton.Margin = Padding.Empty;
-
-        card.Controls.Add(selectedTitle);
-        card.Controls.Add(selectedStatus);
-        card.Controls.Add(selectedDetails);
-        card.Controls.Add(selectedHint);
-        card.Controls.Add(createOrderButton);
-        card.Controls.Add(viewOrdersButton);
-        return card;
-    }
-
-    private void BindGrid(long? preferredTableId)
-    {
-        suppressSelectionChanged = true;
-        try
+        var bar = new TableLayoutPanel
         {
-            grid.Rows.Clear();
-            int selectedIndex = -1;
-            for (var i = 0; i < currentTables.Count; i++)
-            {
-                var table = currentTables[i];
-                var rowIndex = grid.Rows.Add(
-                    $"Mesa #{table.Number:00}",
-                    $"{table.Capacity} {(table.Capacity == 1 ? "persona" : "personas")}",
-                    string.IsNullOrWhiteSpace(table.Location) ? "Salón general" : table.Location,
-                    TableApiService.FormatStatus(table.Status));
-                grid.Rows[rowIndex].Tag = table;
-                if (preferredTableId.HasValue && table.Id == preferredTableId.Value)
-                    selectedIndex = rowIndex;
-            }
-
-            if (selectedIndex < 0 && currentTables.Count > 0)
-                selectedIndex = 0;
-
-            if (selectedIndex >= 0)
-            {
-                grid.ClearSelection();
-                grid.Rows[selectedIndex].Selected = true;
-                grid.CurrentCell = grid.Rows[selectedIndex].Cells[0];
-                selectedTable = currentTables[selectedIndex];
-            }
-            else if (selectedTable is not null && currentTables.All(t => t.Id != selectedTable.Id))
-            {
-                selectedTable = null;
-            }
-        }
-        finally
-        {
-            suppressSelectionChanged = false;
-        }
-
-        UpdateDetailPanel();
-    }
-
-    private void UpdateDetailPanel()
-    {
-        var busy = pendingOperation is not null;
-        if (selectedTable is not { } table)
-        {
-            selectedTitle.Text = "Selecciona una mesa";
-            selectedStatus.Text = "Sin mesa seleccionada";
-            selectedStatus.ForeColor = DesktopTheme.Muted;
-            selectedDetails.Text = "Elige una mesa del listado para consultar su capacidad, ubicación y disponibilidad actual.";
-            selectedHint.Text = "Las órdenes nuevas requieren una mesa disponible.";
-            inspectButton.Enabled = false;
-            createOrderButton.Enabled = false;
-            viewOrdersButton.Enabled = false;
-            return;
-        }
-
-        selectedTitle.Text = $"Mesa #{table.Number:00}";
-        selectedStatus.Text = $"Estado actual: {TableApiService.FormatStatus(table.Status)}";
-        selectedStatus.ForeColor = table.Status == TableStatus.Available ? DesktopTheme.Ink : DesktopTheme.Muted;
-        var location = string.IsNullOrWhiteSpace(table.Location) ? "Salón general" : table.Location;
-        selectedDetails.Text =
-            $"ID interno: #{table.Id}\n" +
-            $"Capacidad: {table.Capacity} {(table.Capacity == 1 ? "persona" : "personas")}\n" +
-            $"Ubicación: {location}\n" +
-            $"Versión: {table.Version}";
-
-        selectedHint.Text = table.Status switch
-        {
-            TableStatus.Available => "Mesa disponible para abrir una orden. Al guardar la orden, el servidor verificará la disponibilidad y ocupará la mesa.",
-            TableStatus.Occupied => "Mesa ocupada con atención en curso. Abre sus órdenes para consultar o editar líneas, marcar como servida o pedir la cuenta.",
-            TableStatus.Reserved => "Mesa reservada. Puedes consultar las órdenes asociadas a esta mesa.",
-            TableStatus.OutOfService => "Mesa fuera de servicio. No admite nuevas órdenes operativas.",
-            _ => ""
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            BackColor = ThemeColors.Canvas,
+            Margin = new Padding(0, 0, 0, 10)
         };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        inspectButton.Enabled = !busy;
-        createOrderButton.Enabled = !busy && table.Status == TableStatus.Available;
-        viewOrdersButton.Enabled = !busy;
+        summaryLabel.Anchor = AnchorStyles.Left;
+        refreshButton.Anchor = AnchorStyles.Right;
+        bar.Controls.Add(summaryLabel, 0, 0);
+        bar.Controls.Add(refreshButton, 1, 0);
+        return bar;
     }
 
     private void SetBusy(bool busy)
     {
-        onlyAvailable.Enabled = refreshButton.Enabled = grid.Enabled = !busy;
-        progress.Visible = busy;
+        refreshButton.Enabled = !busy;
+        cardsBoard.Enabled = !busy;
         UseWaitCursor = busy;
-        UpdateDetailPanel();
     }
-
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
 }

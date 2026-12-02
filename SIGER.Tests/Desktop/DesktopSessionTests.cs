@@ -25,6 +25,38 @@ public sealed class DesktopSessionTests
     private const string SyntheticToken = "synthetic.desktop.token";
 
     [Fact]
+    public async Task Dashboard_sends_the_selected_period_and_explains_a_missing_route()
+    {
+        var queries = new List<string>();
+        var unavailable = false;
+        using var fixture = new Fixture((request, _) =>
+        {
+            var address = request.RequestUri!;
+            Assert.Equal("/api/v1/reports/dashboard", address.AbsolutePath);
+            Assert.Equal(SyntheticToken, request.Headers.Authorization?.Parameter);
+            queries.Add(address.Query);
+            if (unavailable) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            return Task.FromResult(JsonStringResponse("""
+                {
+                  "today":{}, "period":{}, "floor":{"total":6,"available":5,"occupied":1,"reserved":0,"tables":[]},
+                  "kitchen":{"pending":0,"inPreparation":0,"ready":0,"oldestOrders":[]},
+                  "reservations":{"pending":0,"confirmed":0,"today":0,"upcoming":[]},"payableOrders":0
+                }
+                """));
+        });
+        fixture.StartSession();
+        foreach (var days in new[] { 1, 7, 30 })
+            Assert.Equal(6, (await fixture.Reports.GetDashboardAsync(days, default)).Floor.Total);
+        Assert.Equal(new[] { "?periodDays=1", "?periodDays=7", "?periodDays=30" }, queries);
+
+        unavailable = true;
+        var error = await Assert.ThrowsAsync<ApiException>(() => fixture.Reports.GetDashboardAsync(7, default));
+        Assert.Equal(HttpStatusCode.NotFound, error.StatusCode);
+        Assert.Contains("no ofrece el resumen de Inicio", error.Message);
+        Assert.Contains(fixture.Api.BaseAddress.GetLeftPart(UriPartial.Authority), error.Message);
+    }
+
+    [Fact]
     public async Task Login_uses_API_contract_and_authenticated_requests_send_Bearer()
     {
         using var fixture = new Fixture(async (request, token) =>
@@ -452,6 +484,39 @@ public sealed class DesktopSessionTests
             fixture.Orders.ChangeStatusAsync(101, OrderStatus.Cancelled, version: afterAccount.Version));
         Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
         Assert.Contains("Actualiza los datos", conflict.Message);
+    }
+
+    [Fact]
+    public async Task Checkout_reads_all_eligible_pages_and_rejects_an_inconsistent_scan()
+    {
+        var pages = new List<int>();
+        var drift = false;
+        using var fixture = new Fixture((request, _) =>
+        {
+            var address = request.RequestUri!;
+            Assert.Equal("/api/v1/orders", address.AbsolutePath);
+            Assert.EndsWith("&pageSize=100&eligibleForPayment=true", address.Query);
+            var page = int.Parse(address.Query.Split('&')[0].Split('=')[1]);
+            pages.Add(page);
+            var first = (page - 1) * 100;
+            var payload = new
+            {
+                pageNumber = page, pageSize = 100, totalCount = drift && page > 1 ? 205 : 206,
+                items = Enumerable.Range(first, Math.Min(100, 206 - first)).Select(i => new
+                {
+                    id = 1000 - i, orderDateTime = Now.AddDays(-i), total = 20,
+                    status = "Served", type = "Table", accountRequested = true
+                }).ToArray()
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(payload) });
+        });
+        fixture.StartSession();
+        var eligible = await fixture.Orders.GetPayableOrdersAsync(default);
+        Assert.Equal(new[] { 1, 2, 3 }, pages);
+        Assert.Equal(206, eligible.Count);
+        Assert.Equal(795, eligible[^1].Id);
+        drift = true;
+        await Assert.ThrowsAsync<ApiException>(() => fixture.Orders.GetPayableOrdersAsync(default));
     }
 
     [Fact]

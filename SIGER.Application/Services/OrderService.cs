@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using SIGER.Application.Base;
 using SIGER.Application.DTOs.Orders;
 using SIGER.Application.Interfaces.Persistence;
@@ -145,12 +146,13 @@ public class OrderService : IOrderService
         return order is null ? Result<OrderDto>.Failure("Order not found.") : Result<OrderDto>.Success(Map(order));
     }
 
-    public async Task<Result<PaginatedResult<OrderDto>>> GetPagedAsync(int pageNumber, int pageSize, DateTimeOffset? startDate = null, DateTimeOffset? endDate = null, long? tableId = null, OrderStatus? status = null, long? orderId = null, CancellationToken cancellationToken = default)
+    public async Task<Result<PaginatedResult<OrderDto>>> GetPagedAsync(int pageNumber, int pageSize, DateTimeOffset? startDate = null, DateTimeOffset? endDate = null, long? tableId = null, OrderStatus? status = null, long? orderId = null, CancellationToken cancellationToken = default, bool eligibleForPayment = false)
     {
         if (pageNumber < 1 || pageSize < 1 || pageSize > 200 || ((long)pageNumber - 1) * pageSize > int.MaxValue) return Result<PaginatedResult<OrderDto>>.Failure("Page number and size must be positive, size at most 200, and offset within the supported range.");
         if (startDate.HasValue && endDate.HasValue && endDate < startDate) return Result<PaginatedResult<OrderDto>>.Failure("End date cannot be earlier than start date.");
-        var page = await _orderRepository.GetPagedAsync(pageNumber, pageSize, startDate, endDate, tableId, status, orderId, cancellationToken);
-        return Result<PaginatedResult<OrderDto>>.Success(new(page.Items.Select(Map), page.TotalCount, page.PageNumber, page.PageSize));
+        var page = await _orderRepository.GetPagedAsync(pageNumber, pageSize, startDate, endDate, tableId, status, orderId,
+            cancellationToken, eligibleForPayment);
+        return Result<PaginatedResult<OrderDto>>.Success(page);
     }
 
     public async Task<Result<OrderDto>> AddItemAsync(long orderId, AddOrderItemRequestDto request, CancellationToken cancellationToken = default)
@@ -272,15 +274,18 @@ public class OrderService : IOrderService
             existingAmount + unitPrice * quantity <= MaxStoredTotal;
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static OrderDto Map(Order order) => new()
+    public static Expression<Func<Order, OrderDto>> ToDto { get; } = order => new OrderDto
     {
-        Id = order.Id, ReservationId = order.ReservationId, TableId = order.TableId, TableNumber = order.Table?.Number, UserId = order.UserId, ClientId = order.ClientId,
+        Id = order.Id, ReservationId = order.ReservationId, TableId = order.TableId,
+        TableNumber = order.Table == null ? null : order.Table.Number, UserId = order.UserId, ClientId = order.ClientId,
         OrderDateTime = order.OrderDateTime, Status = order.Status, Origin = order.Origin, Type = order.Type, Total = order.Total,
         Notes = order.Notes, AccountRequested = order.AccountRequested, UpdatedAt = order.UpdatedAt, Version = order.Version,
         Details = order.Details.Select(detail => new OrderDetailDto
         {
-            Id = detail.Id, ProductId = detail.ProductId, ProductName = detail.Product?.Name ?? string.Empty,
+            Id = detail.Id, ProductId = detail.ProductId, ProductName = detail.Product == null ? string.Empty : detail.Product.Name,
             Quantity = detail.Quantity, UnitPrice = detail.UnitPrice, Subtotal = detail.Subtotal, Note = detail.Note
         }).ToArray()
     };
+
+    private static readonly Func<Order, OrderDto> Map = ToDto.Compile();
 }

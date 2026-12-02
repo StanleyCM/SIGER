@@ -1,68 +1,80 @@
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Categories;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
 using SIGER.Desktop.Services;
 
 namespace SIGER.Desktop.Forms.Admin;
 
+/// <summary>
+/// Categorías del Catálogo: listado limpio + modal bajo demanda.
+/// </summary>
 internal sealed class CategoriesForm : UserControl
 {
     private readonly CategoryApiService categories;
 
-    private readonly Button refreshButton = DesktopTheme.Button("&Actualizar categorías", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button newModeButton = DesktopTheme.Button("&Nueva categoría", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary) { LeadingIcon = SigerIcon.Refresh, Height = 38, MinimumSize = new Size(118, 38) };
+    private readonly SigerButton editButton = new("Editar", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(88, 38), Enabled = false };
+    private readonly SigerButton toggleButton = new("Desactivar", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(106, 38), Enabled = false };
+    private readonly SigerButton newButton = new("Nueva categoría", SigerButtonVariant.Primary) { LeadingIcon = SigerIcon.Plus, Height = 38, MinimumSize = new Size(156, 38) };
 
+    private readonly SigerBanner feedback = new();
     private readonly DataGridView grid = new();
-    private readonly Label editorTitleLabel = DesktopTheme.Label("Crear nueva categoría", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly TextBox nameInput = new() { MaxLength = 100, Width = 250 };
-    private readonly TextBox descriptionInput = new() { MaxLength = 250, Width = 360 };
-    private readonly Button saveButton = DesktopTheme.Button("&Guardar categoría", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button toggleActiveButton = DesktopTheme.Button("Activar / Desactivar", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+    private readonly SigerSkeletonOverlay gridSkeleton = new(SigerSkeletonLayout.TableGrid, rowCount: 6);
+    private bool hasLoaded;
 
     private IReadOnlyList<CategoryDto> currentCategories = [];
     private CategoryDto? selectedCategory;
-    private bool createMode = true;
-    private string? uncertainCreateName;
     private bool suppressSelectionChanged;
     private CancellationTokenSource? pendingOperation;
 
     internal CategoriesForm(CategoryApiService categories)
     {
         this.categories = categories;
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildToolbar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Operación de categorías en curso"));
-        root.Controls.Add(BuildGridCard());
-        root.Controls.Add(BuildEditorCard());
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        root.Controls.Add(BuildToolbar(), 0, 0);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 1);
+
+        var card = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(16, 14, 16, 14) };
+        DesktopTheme.ConfigureFillGrid(grid, "Listado de categorías");
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "Categoría", FillWeight = 32 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Description", HeaderText = "Descripción", FillWeight = 52 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 16 });
+        card.Controls.Add(grid);
+        root.Controls.Add(card, 0, 2);
         Controls.Add(root);
 
-        refreshButton.Click += async (_, _) =>
-        {
-            uncertainCreateName = null;
-            await RefreshCategoriesAsync(selectedCategory?.Id);
-        };
-        newModeButton.Click += (_, _) => EnterCreateMode();
-        saveButton.Click += async (_, _) => await SaveCategoryAsync();
-        toggleActiveButton.Click += async (_, _) => await ToggleSelectedCategoryAsync();
-
+        refreshButton.Click += async (_, _) => await RefreshCategoriesAsync(selectedCategory?.Id);
+        newButton.Click += async (_, _) => await OpenCategoryDialogAsync(null);
+        editButton.Click += async (_, _) => { if (selectedCategory is not null) await OpenCategoryDialogAsync(selectedCategory); };
+        toggleButton.Click += async (_, _) => await ToggleSelectedAsync();
         grid.SelectionChanged += (_, _) =>
         {
             if (suppressSelectionChanged) return;
-            if (grid.CurrentRow?.Tag is CategoryDto category)
-                LoadCategoryIntoEditor(category);
+            selectedCategory = grid.CurrentRow?.Tag as CategoryDto;
+            UpdateButtons();
         };
-
-        EnterCreateMode();
+        grid.CellDoubleClick += async (_, _) => { if (selectedCategory is not null) await OpenCategoryDialogAsync(selectedCategory); };
     }
 
     protected override void Dispose(bool disposing)
@@ -78,73 +90,34 @@ internal sealed class CategoriesForm : UserControl
     internal async Task RefreshCategoriesAsync(long? preferredId = null)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!hasLoaded && grid.Parent is { } host)
+            SigerSkeletonOverlay.ToggleOverlay(host, grid, gridSkeleton, true);
 
         try
         {
             var page = await categories.GetPagedAsync(1, 200, cts.Token);
             if (cts.IsCancellationRequested || IsDisposed) return;
 
+            hasLoaded = true;
+            if (grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
             currentCategories = page.Items.OrderBy(c => c.Name).ToArray();
             BindGrid(preferredId);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && !hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+        }
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private async Task SaveCategoryAsync()
-    {
-        if (pendingOperation is not null) return;
-        var trimmedName = nameInput.Text.Trim();
-        if (createMode && string.Equals(uncertainCreateName, trimmedName, StringComparison.OrdinalIgnoreCase))
-        {
-            ShowFeedback("El guardado anterior de esta categoría quedó incierto por red. Pulsa «Actualizar categorías» antes de reintentar.", isError: true);
-            return;
-        }
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            CategoryDto saved = createMode
-                ? await categories.CreateAsync(trimmedName, descriptionInput.Text, cts.Token)
-                : await categories.UpdateAsync(selectedCategory!.Id, trimmedName, descriptionInput.Text, cts.Token);
-
-            uncertainCreateName = null;
-            var page = await categories.GetPagedAsync(1, 200, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentCategories = page.Items.OrderBy(c => c.Name).ToArray();
-            BindGrid(saved.Id);
-            LoadCategoryIntoEditor(saved);
-            ShowFeedback($"Categoría #{saved.Id} ({saved.Name}) guardada correctamente.", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            if (createMode && error.StatusCode is null)
             {
-                uncertainCreateName = trimmedName;
-                ShowFeedback($"{error.Message} No se confirmó si la categoría fue creada. Pulsa «Actualizar categorías» antes de reintentar.", isError: true);
-                return;
+                if (!hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
             }
-            ShowFeedback(error.Message, isError: true);
         }
         finally
         {
@@ -153,60 +126,91 @@ internal sealed class CategoriesForm : UserControl
         }
     }
 
-    private async Task ToggleSelectedCategoryAsync()
+    private async Task OpenCategoryDialogAsync(CategoryDto? existing)
     {
-        if (pendingOperation is not null || createMode || selectedCategory is not { } current) return;
-        var nextActive = !current.IsActive;
+        var isCreate = existing is null;
+        using var dialog = new SigerDialog(isCreate ? "Nueva categoría" : $"Editar — {existing!.Name}", 460, 310);
 
+        var name = new SigerTextBox { MaxLength = 100, PlaceholderText = "Nombre de categoría", Text = existing?.Name ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+        var desc = new SigerTextBox { MaxLength = 250, PlaceholderText = "Descripción (opcional)", Text = existing?.Description ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+
+        var stack = DesktopTheme.Stack();
+        stack.Dock = DockStyle.Top;
+        stack.BackColor = ThemeColors.Surface;
+        stack.Controls.Add(Field("Nombre", name, 12));
+        stack.Controls.Add(Field("Descripción (opcional)", desc, 4));
+        dialog.SetBody(stack);
+
+        var cancelBtn = new SigerButton("Cancelar", SigerButtonVariant.Secondary) { DialogResult = DialogResult.Cancel };
+        var saveBtn = new SigerButton(isCreate ? "Crear categoría" : "Guardar cambios", SigerButtonVariant.Primary);
+        dialog.AddFooterButton(saveBtn);
+        dialog.AddFooterButton(cancelBtn);
+        dialog.CancelButton = cancelBtn;
+
+        saveBtn.Click += async (_, _) =>
+        {
+            saveBtn.Enabled = false;
+            saveBtn.IsLoading = true;
+            try
+            {
+                if (isCreate)
+                {
+                    await categories.CreateAsync(
+                        name.Text.Trim(),
+                        string.IsNullOrWhiteSpace(desc.Text) ? null : desc.Text.Trim(),
+                        CancellationToken.None);
+                }
+                else
+                {
+                    await categories.UpdateAsync(
+                        existing!.Id,
+                        name.Text.Trim(),
+                        string.IsNullOrWhiteSpace(desc.Text) ? null : desc.Text.Trim(),
+                        CancellationToken.None);
+                }
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+            }
+            catch (ApiException ex)
+            {
+                dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error);
+                saveBtn.IsLoading = false;
+                saveBtn.Enabled = true;
+            }
+        };
+
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            await RefreshCategoriesAsync(existing?.Id);
+            feedback.ShowMessage("Categoría guardada correctamente.", SigerBannerTone.Success);
+        }
+    }
+
+    private async Task ToggleSelectedAsync()
+    {
+        if (pendingOperation is not null || selectedCategory is not { } current) return;
         using var cts = new CancellationTokenSource();
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
-
+        feedback.Clear();
         try
         {
-            await categories.SetActiveAsync(current.Id, nextActive, cts.Token);
-            var refreshed = await categories.GetByIdAsync(current.Id, cts.Token);
+            await categories.SetActiveAsync(current.Id, !current.IsActive, cts.Token);
             if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentCategories = currentCategories.Select(c => c.Id == refreshed.Id ? refreshed : c).ToArray();
-            BindGrid(refreshed.Id);
-            LoadCategoryIntoEditor(refreshed);
-            ShowFeedback($"Categoría #{refreshed.Id} {(refreshed.IsActive ? "activada" : "desactivada")}.", isError: false);
+            await RefreshCategoriesAsync(current.Id);
+            feedback.ShowMessage($"Categoría {(current.IsActive ? "desactivada" : "activada")}.", SigerBannerTone.Success);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
         }
         finally
         {
             pendingOperation = null;
             if (!IsDisposed) SetBusy(false);
         }
-    }
-
-    private void EnterCreateMode()
-    {
-        createMode = true;
-        selectedCategory = null;
-        editorTitleLabel.Text = "Crear nueva categoría";
-        nameInput.Clear();
-        descriptionInput.Clear();
-        toggleActiveButton.Enabled = false;
-        toggleActiveButton.Text = "Activar / Desactivar";
-    }
-
-    private void LoadCategoryIntoEditor(CategoryDto category)
-    {
-        createMode = false;
-        selectedCategory = category;
-        editorTitleLabel.Text = $"Editar categoría #{category.Id} ({category.Name})";
-        nameInput.Text = category.Name;
-        descriptionInput.Text = category.Description ?? "";
-        toggleActiveButton.Text = category.IsActive ? "Desactivar categoría" : "Activar categoría";
-        toggleActiveButton.Enabled = pendingOperation is null;
     }
 
     private void BindGrid(long? preferredId)
@@ -215,135 +219,66 @@ internal sealed class CategoriesForm : UserControl
         try
         {
             grid.Rows.Clear();
-            int selectedIndex = -1;
+            var sel = -1;
             for (var i = 0; i < currentCategories.Count; i++)
             {
                 var c = currentCategories[i];
-                var rowIndex = grid.Rows.Add(
-                    $"#{c.Id}",
-                    c.Name,
-                    string.IsNullOrWhiteSpace(c.Description) ? "—" : c.Description,
-                    c.IsActive ? "Activa" : "Inactiva");
-                grid.Rows[rowIndex].Tag = c;
-                if (preferredId.HasValue && c.Id == preferredId.Value)
-                    selectedIndex = rowIndex;
+                var idx = grid.Rows.Add(c.Name, string.IsNullOrWhiteSpace(c.Description) ? "—" : c.Description, c.IsActive ? "Activa" : "Inactiva");
+                grid.Rows[idx].Tag = c;
+                if (preferredId.HasValue && c.Id == preferredId.Value) sel = idx;
             }
-
-            if (selectedIndex >= 0)
-            {
-                grid.ClearSelection();
-                grid.Rows[selectedIndex].Selected = true;
-                grid.CurrentCell = grid.Rows[selectedIndex].Cells[0];
-            }
+            if (sel >= 0) { grid.Rows[sel].Selected = true; selectedCategory = currentCategories[sel]; }
+            else if (currentCategories.Count > 0) { grid.Rows[0].Selected = true; selectedCategory = currentCategories[0]; }
+            else selectedCategory = null;
         }
         finally
         {
             suppressSelectionChanged = false;
         }
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        var has = selectedCategory is not null && pendingOperation is null;
+        editButton.Enabled = toggleButton.Enabled = has;
+        if (selectedCategory is not null)
+            toggleButton.Text = selectedCategory.IsActive ? "Desactivar" : "Activar";
     }
 
     private Control BuildToolbar()
     {
-        var bar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
-            Margin = new Padding(0, 0, 0, 12)
-        };
-        refreshButton.Margin = new Padding(0, 0, 10, 0);
-        bar.Controls.Add(refreshButton);
-        bar.Controls.Add(newModeButton);
+        var bar = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Canvas, Margin = new Padding(0, 0, 0, 12) };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.Controls.Add(refreshButton, 0, 0);
+
+        var right = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = ThemeColors.Canvas };
+        editButton.Margin = new Padding(0, 0, 8, 0);
+        toggleButton.Margin = new Padding(0, 0, 8, 0);
+        right.Controls.Add(editButton);
+        right.Controls.Add(toggleButton);
+        right.Controls.Add(newButton);
+        bar.Controls.Add(right, 1, 0);
         return bar;
     }
 
-    private Control BuildGridCard()
+    private static Control Field(string caption, Control input, int bottomMargin)
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
-
-        var heading = DesktopTheme.Label("1. Categorías del catálogo", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
-
-        DesktopTheme.ConfigureGrid(grid, "Listado de categorías", 200);
-
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", HeaderText = "ID", FillWeight = 12 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "Nombre", FillWeight = 30 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Description", HeaderText = "Descripción", FillWeight = 42 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 16 });
-
-        card.Controls.Add(grid);
-        return card;
-    }
-
-    private Control BuildEditorCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        editorTitleLabel.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(editorTitleLabel);
-
-        var fields = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 10)
-        };
-        nameInput.AccessibleName = "Nombre de la categoría";
-        descriptionInput.AccessibleName = "Descripción de la categoría";
-
-        var namePanel = Stack();
-        namePanel.Margin = new Padding(0, 0, 14, 4);
-        namePanel.Controls.Add(DesktopTheme.Label("Nombre", DesktopTheme.Small, DesktopTheme.Muted));
-        namePanel.Controls.Add(nameInput);
-
-        var descPanel = Stack();
-        descPanel.Margin = new Padding(0, 0, 14, 4);
-        descPanel.Controls.Add(DesktopTheme.Label("Descripción (opcional)", DesktopTheme.Small, DesktopTheme.Muted));
-        descPanel.Controls.Add(descriptionInput);
-
-        fields.Controls.Add(namePanel);
-        fields.Controls.Add(descPanel);
-        card.Controls.Add(fields);
-
-        var actions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = Padding.Empty
-        };
-        saveButton.Margin = new Padding(0, 0, 10, 0);
-        actions.Controls.Add(saveButton);
-        actions.Controls.Add(toggleActiveButton);
-        card.Controls.Add(actions);
-
-        return card;
+        var p = DesktopTheme.Stack();
+        p.Dock = DockStyle.Top;
+        p.BackColor = ThemeColors.Surface;
+        p.Margin = new Padding(0, 0, 0, bottomMargin);
+        p.Controls.Add(new Label { Text = caption, Font = ThemeTypography.Small, ForeColor = ThemeColors.InkSoft, AutoSize = true, Margin = new Padding(0, 0, 0, 4) });
+        input.Dock = DockStyle.Top;
+        p.Controls.Add(input);
+        return p;
     }
 
     private void SetBusy(bool busy)
     {
-        refreshButton.Enabled = newModeButton.Enabled = grid.Enabled =
-            nameInput.Enabled = descriptionInput.Enabled = saveButton.Enabled = !busy;
-        toggleActiveButton.Enabled = !busy && !createMode && selectedCategory is not null;
-        progress.Visible = busy;
+        refreshButton.Enabled = newButton.Enabled = grid.Enabled = !busy;
+        UpdateButtons();
         UseWaitCursor = busy;
     }
-
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
 }

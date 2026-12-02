@@ -9,6 +9,9 @@ public interface IReservationRepository
     Task<Reservation?> GetByIdAsync(long id, CancellationToken cancellationToken = default);
     Task<Reservation?> GetByIdForUpdateAsync(long id, CancellationToken cancellationToken = default);
     Task<bool> HasOverlapAsync(long tableId, DateTimeOffset start, DateTimeOffset end, long? excludingId = null, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<(long TableId, DateTimeOffset Start, DateTimeOffset End)>> GetBlockingIntervalsAsync(
+        IReadOnlyCollection<long> tableIds, DateTimeOffset start, DateTimeOffset end, long? excludingId,
+        CancellationToken cancellationToken = default);
     Task<bool> HasReceivedPartyAsync(long tableId, DateTimeOffset now, CancellationToken cancellationToken = default);
     Task<PaginatedResult<Reservation>> GetPagedAsync(
         int pageNumber,
@@ -16,7 +19,8 @@ public interface IReservationRepository
         long? userId = null,
         long? tableId = null,
         ReservationStatus? status = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        DateTimeOffset? startDate = null);
     Task AddAsync(Reservation reservation, CancellationToken cancellationToken = default);
     void Update(Reservation reservation);
 }

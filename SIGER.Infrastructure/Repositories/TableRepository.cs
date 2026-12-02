@@ -45,14 +45,16 @@ public class TableRepository : ITableRepository
     }
 
     public async Task<IReadOnlyCollection<Table>> GetAvailableAsync(CancellationToken cancellationToken = default)
+        => await OperationallyAvailable(_context, _clock.GetUtcNow()).OrderBy(table => table.Number).ToArrayAsync(cancellationToken);
+
+    internal static IQueryable<Table> OperationallyAvailable(SIGERDbContext context, DateTimeOffset now)
     {
-        var received = ReservationRepository.ReceivedPartiesWithoutOrder(_context, _clock.GetUtcNow());
-        return await _context.Tables.AsNoTracking()
+        var received = ReservationRepository.ReceivedPartiesWithoutOrder(context, now);
+        return context.Tables.AsNoTracking()
             .Where(table => table.Status == TableStatus.Available && !received.Any(reservation => reservation.TableId == table.Id))
-            .Where(table => !_context.Orders.Any(order => order.TableId == table.Id &&
+            .Where(table => !context.Orders.Any(order => order.TableId == table.Id &&
                 (order.Status == OrderStatus.Pending || order.Status == OrderStatus.InPreparation ||
-                 order.Status == OrderStatus.Ready || order.Status == OrderStatus.Served)))
-            .OrderBy(table => table.Number).ToArrayAsync(cancellationToken);
+                 order.Status == OrderStatus.Ready || order.Status == OrderStatus.Served)));
     }
 
     public async Task AddAsync(Table table, CancellationToken cancellationToken = default)

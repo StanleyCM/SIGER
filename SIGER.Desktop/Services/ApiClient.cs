@@ -15,8 +15,8 @@ internal sealed class ApiException(string message, HttpStatusCode? statusCode = 
 internal sealed class ApiClient(HttpClient http, SessionService session)
 {
     internal const string BaseUrlVariable = "SIGER_API_BASE_URL";
-    private const string DefaultBaseUrl = "http://localhost:5179/";
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+    internal Uri BaseAddress => http.BaseAddress ?? throw new InvalidOperationException("The desktop API base address is missing.");
     internal static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         Converters =
@@ -28,7 +28,7 @@ internal sealed class ApiClient(HttpClient http, SessionService session)
 
     internal static Uri ReadBaseAddress(string? configuredUrl)
     {
-        var value = string.IsNullOrWhiteSpace(configuredUrl) ? DefaultBaseUrl : configuredUrl.Trim();
+        var value = string.IsNullOrWhiteSpace(configuredUrl) ? SigerApiDefaults.LocalUrl : configuredUrl.Trim();
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host)
             || (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
             || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
@@ -49,7 +49,7 @@ internal sealed class ApiClient(HttpClient http, SessionService session)
         Func<HttpResponseMessage, CancellationToken, Task<T>> readResponse, CancellationToken cancellationToken)
     {
         // Use an absolute URI only after proving the path stays inside the configured API.
-        var root = http.BaseAddress ?? throw new InvalidOperationException("The desktop API base address is missing.");
+        var root = BaseAddress;
         if (!Uri.TryCreate(root, path, out var destination) || !root.IsBaseOf(destination)
             || destination.UserInfo.Length > 0)
             throw new ArgumentException("The request must target the configured API.", nameof(path));

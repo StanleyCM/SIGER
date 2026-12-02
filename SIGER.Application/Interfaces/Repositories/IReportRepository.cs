@@ -4,6 +4,8 @@ namespace SIGER.Application.Interfaces.Repositories;
 
 public interface IReportRepository
 {
+    Task<DashboardSummaryDto> GetDashboardAsync(DateTimeOffset now, DateTimeOffset todayStart, DateTimeOffset todayEnd,
+        DateTimeOffset periodStart, CancellationToken cancellationToken = default);
     Task<SalesReportDto> GetSalesReportAsync(
         DateTimeOffset startDate,
         DateTimeOffset endDate,

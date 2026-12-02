@@ -59,32 +59,40 @@ public sealed class GuestReservationService(IReservationRepository reservations,
         if (request.ReservationId is { } id)
             RequireCredential(await reservations.GetByIdAsync(id, cancellationToken), credential, tokens, clock.GetUtcNow());
 
-        var candidates = await tables.GetReservationCandidateIdsAsync(request.NumberOfPeople, cancellationToken);
-        // Request-local read cache: availability never takes write locks or modifies records.
-        var cache = new Dictionary<long, Table?>();
-        async Task<Table?> ReadTable(long id, CancellationToken ct)
+        var now = clock.GetUtcNow();
+        var slots = GuestReservationSchedule.Slots.Select(time => (Time: time, Start: GuestReservationSchedule.Start(date, time))).ToArray();
+        var future = slots.Where(slot => GuestReservationSchedule.IsBookableStart(slot.Start, now)).ToArray();
+        IReadOnlyCollection<long> candidates = [];
+        IReadOnlyList<(long TableId, DateTimeOffset Start, DateTimeOffset End)> intervals = [];
+        if (future.Length > 0)
         {
-            if (!cache.TryGetValue(id, out var table)) cache[id] = table = await tables.GetByIdAsync(id, ct);
-            return table;
+            candidates = await tables.GetReservationCandidateIdsAsync(request.NumberOfPeople, cancellationToken);
+            if (candidates.Count > 0)
+                intervals = await reservations.GetBlockingIntervalsAsync(candidates, future[0].Start,
+                    future[^1].Start.AddHours(GuestReservationSchedule.DurationHours), request.ReservationId, cancellationToken);
         }
-        var result = new List<ReservationAvailabilityDto>();
-        foreach (var time in GuestReservationSchedule.Slots)
+
+        var byTable = intervals.ToLookup(interval => interval.TableId);
+        now = clock.GetUtcNow();
+        var result = new List<ReservationAvailabilityDto>(slots.Length);
+        foreach (var slot in slots)
         {
-            var start = GuestReservationSchedule.Start(date, time);
-            var available = GuestReservationSchedule.IsBookableStart(start, clock.GetUtcNow())
-                && await FindAvailableTableAsync(start, request.NumberOfPeople, request.ReservationId, ReadTable, cancellationToken, candidates) is not null;
-            result.Add(new(time.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
-                available && GuestReservationSchedule.IsBookableStart(start, clock.GetUtcNow())));
+            var available = false;
+            if (GuestReservationSchedule.IsBookableStart(slot.Start, now))
+            {
+                var end = slot.Start.AddHours(GuestReservationSchedule.DurationHours);
+                available = candidates.Any(id => !byTable[id].Any(interval => interval.Start < end && interval.End > slot.Start));
+            }
+            result.Add(new(slot.Time.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), available));
         }
         return Result<IReadOnlyList<ReservationAvailabilityDto>>.Success(result);
     }
 
-    // Creation/editing supply locked reads; the advisory GET supplies ordinary reads.
-    // Both paths share capacity/status/overlap rules and the same repository query.
+    // Creation and editing still lock and recheck each candidate before committing.
     private async Task<Table?> FindAvailableTableAsync(DateTimeOffset start, int people, long? excludingId,
-        Func<long, CancellationToken, Task<Table?>> readTable, CancellationToken ct, IReadOnlyCollection<long>? candidates = null)
+        Func<long, CancellationToken, Task<Table?>> readTable, CancellationToken ct)
     {
-        candidates ??= await tables.GetReservationCandidateIdsAsync(people, ct);
+        var candidates = await tables.GetReservationCandidateIdsAsync(people, ct);
         foreach (var id in candidates.Order())
         {
             var table = await readTable(id, ct);

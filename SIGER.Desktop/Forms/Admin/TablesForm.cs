@@ -1,82 +1,82 @@
-using System.Globalization;
-using System.Net;
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Tables;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
 using SIGER.Desktop.Services;
 using SIGER.Domain.Enums;
 
 namespace SIGER.Desktop.Forms.Admin;
 
+/// <summary>
+/// Administración de mesas: listado limpio a ancho completo + creación/edición en modal bajo demanda.
+/// </summary>
 internal sealed class TablesForm : UserControl
 {
     private readonly TableApiService tables;
 
-    private readonly Button refreshButton = DesktopTheme.Button("&Actualizar mesas", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button newModeButton = DesktopTheme.Button("&Nueva mesa", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary) { LeadingIcon = SigerIcon.Refresh, Height = 38, MinimumSize = new Size(118, 38) };
+    private readonly SigerButton editButton = new("Editar", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(88, 38), Enabled = false };
+    private readonly SigerButton statusButton = new("Cambiar estado", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(134, 38), Enabled = false };
+    private readonly SigerButton newButton = new("Nueva mesa", SigerButtonVariant.Primary) { LeadingIcon = SigerIcon.Plus, Height = 38, MinimumSize = new Size(136, 38) };
 
+    private readonly SigerBanner feedback = new();
     private readonly DataGridView grid = new();
-
-    private readonly Label editorTitleLabel = DesktopTheme.Label("Crear nueva mesa", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly NumericUpDown numberInput = new() { Minimum = 1, Maximum = 9999, Value = 1, Width = 100 };
-    private readonly NumericUpDown capacityInput = new() { Minimum = 1, Maximum = 100, Value = 4, Width = 100 };
-    private readonly TextBox locationInput = new() { MaxLength = 100, Width = 240 };
-    private readonly ComboBox statusCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
-    private readonly Button saveButton = DesktopTheme.Button("&Guardar datos de mesa", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button changeStatusButton = DesktopTheme.Button("Cambiar &estado operativo", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Label protectionNoteLabel = DesktopTheme.Label(
-        "Nota: una mesa ocupada con órdenes activas no puede liberarse manualmente hasta que sus órdenes se paguen o cancelen.",
-        DesktopTheme.Small,
-        DesktopTheme.Muted);
+    private readonly SigerSkeletonOverlay gridSkeleton = new(SigerSkeletonLayout.TableGrid, rowCount: 6);
+    private bool hasLoaded;
 
     private IReadOnlyList<TableDto> currentTables = [];
     private TableDto? selectedTable;
-    private bool createMode = true;
-    private int? uncertainCreateNumber;
     private bool suppressSelectionChanged;
     private CancellationTokenSource? pendingOperation;
 
     internal TablesForm(TableApiService tables)
     {
         this.tables = tables;
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        foreach (var status in Enum.GetValues<TableStatus>())
-            statusCombo.Items.Add(new StatusItem(status, TableApiService.FormatStatus(status)));
-        statusCombo.SelectedIndex = 0;
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildToolbar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Operación de administración de mesas en curso"));
-        root.Controls.Add(BuildGridCard());
-        root.Controls.Add(BuildEditorCard());
+        root.Controls.Add(BuildToolbar(), 0, 0);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 1);
+
+        var card = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(16, 14, 16, 14) };
+        DesktopTheme.ConfigureFillGrid(grid, "Mesas del restaurante");
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Number", HeaderText = "Mesa", FillWeight = 18 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Capacity", HeaderText = "Capacidad", FillWeight = 18 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Location", HeaderText = "Ubicación", FillWeight = 40 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 24 });
+        card.Controls.Add(grid);
+        root.Controls.Add(card, 0, 2);
         Controls.Add(root);
 
-        refreshButton.Click += async (_, _) =>
-        {
-            uncertainCreateNumber = null;
-            await RefreshTablesAsync(selectedTable?.Id);
-        };
-        newModeButton.Click += (_, _) => EnterCreateMode();
-        saveButton.Click += async (_, _) => await SaveTableAsync();
-        changeStatusButton.Click += async (_, _) => await ChangeSelectedTableStatusAsync();
-
+        refreshButton.Click += async (_, _) => await RefreshTablesAsync(selectedTable?.Id);
+        newButton.Click += async (_, _) => await OpenTableDialogAsync(null);
+        editButton.Click += async (_, _) => { if (selectedTable is not null) await OpenTableDialogAsync(selectedTable); };
+        statusButton.Click += async (_, _) => { if (selectedTable is not null) await OpenStatusDialogAsync(selectedTable); };
         grid.SelectionChanged += (_, _) =>
         {
             if (suppressSelectionChanged) return;
-            if (grid.CurrentRow?.Tag is TableDto table)
-                LoadTableIntoEditor(table);
+            selectedTable = grid.CurrentRow?.Tag as TableDto;
+            UpdateButtons();
         };
-
-        EnterCreateMode();
+        grid.CellDoubleClick += async (_, _) => { if (selectedTable is not null) await OpenTableDialogAsync(selectedTable); };
     }
 
     protected override void Dispose(bool disposing)
@@ -92,24 +92,29 @@ internal sealed class TablesForm : UserControl
     internal async Task RefreshTablesAsync(long? preferredId = null)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        Form1.CancelOperationalRead(this);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!hasLoaded && grid.Parent is { } host)
+            SigerSkeletonOverlay.ToggleOverlay(host, grid, gridSkeleton, true);
 
         try
         {
-            var page = await tables.GetPagedAsync(1, 200, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentTables = page.Items.OrderBy(t => t.Number).ToArray();
-            BindGrid(preferredId);
+            await LoadTablesAsync(preferredId, cts.Token, forceRender: true);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && !hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+        }
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (!hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -118,173 +123,130 @@ internal sealed class TablesForm : UserControl
         }
     }
 
-    private async Task SaveTableAsync()
+    internal Task SynchronizeAsync(CancellationToken token) =>
+        pendingOperation is null ? LoadTablesAsync(selectedTable?.Id, token, forceRender: false) : Task.CompletedTask;
+
+    private async Task LoadTablesAsync(long? preferredId, CancellationToken token, bool forceRender)
     {
-        if (pendingOperation is not null) return;
-        var number = (int)numberInput.Value;
-        var capacity = (int)capacityInput.Value;
+        var next = await tables.GetAllAsync(token);
+        if (token.IsCancellationRequested || IsDisposed || (hasLoaded && !forceRender && TableApiService.SameTables(currentTables, next))) return;
+        hasLoaded = true;
+        if (grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+        currentTables = next;
+        BindGrid(preferredId);
+    }
 
-        if (createMode && uncertainCreateNumber == number)
+    private async Task OpenTableDialogAsync(TableDto? existing)
+    {
+        var isCreate = existing is null;
+        using var dialog = new SigerDialog(isCreate ? "Nueva mesa" : $"Editar Mesa {existing!.Number:00}", 440, 350);
+
+        var number = new SigerNumberInput { Minimum = 1, Maximum = 9999, Value = existing?.Number ?? (currentTables.Count > 0 ? currentTables.Max(t => t.Number) + 1 : 1), Dock = DockStyle.Top, AccessibleName = "Número de mesa" };
+        var capacity = new SigerNumberInput { Minimum = 1, Maximum = 100, Value = existing?.Capacity ?? 4, Dock = DockStyle.Top, AccessibleName = "Capacidad" };
+        var location = new SigerTextBox { MaxLength = 100, PlaceholderText = "Ej. Salón principal, Terraza", Text = existing?.Location ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+
+        var stack = DesktopTheme.Stack();
+        stack.Dock = DockStyle.Top;
+        stack.BackColor = ThemeColors.Surface;
+        stack.Controls.Add(Field("Número de mesa", number, 12));
+        stack.Controls.Add(Field("Capacidad (personas)", capacity, 12));
+        stack.Controls.Add(Field("Ubicación (opcional)", location, 4));
+        dialog.SetBody(stack);
+
+        var cancelBtn = new SigerButton("Cancelar", SigerButtonVariant.Secondary) { DialogResult = DialogResult.Cancel };
+        var saveBtn = new SigerButton(isCreate ? "Crear mesa" : "Guardar cambios", SigerButtonVariant.Primary);
+        dialog.AddFooterButton(saveBtn);
+        dialog.AddFooterButton(cancelBtn);
+        dialog.CancelButton = cancelBtn;
+
+        saveBtn.Click += async (_, _) =>
         {
-            ShowFeedback("El alta anterior de esta mesa quedó incierta por red. Pulsa «Actualizar mesas» antes de volver a enviar.", isError: true);
-            return;
-        }
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            var selectedStatus = (statusCombo.SelectedItem as StatusItem)?.Status ?? TableStatus.Available;
-            TableDto saved = createMode
-                ? await tables.CreateAsync(new CreateTableRequestDto
-                {
-                    Number = number,
-                    Capacity = capacity,
-                    Status = selectedStatus,
-                    Location = locationInput.Text
-                }, cts.Token)
-                : await tables.UpdateAsync(selectedTable!.Id, new UpdateTableRequestDto
-                {
-                    Number = number,
-                    Capacity = capacity,
-                    Location = locationInput.Text,
-                    Version = selectedTable.Version
-                }, cts.Token);
-
-            uncertainCreateNumber = null;
-            var page = await tables.GetPagedAsync(1, 200, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentTables = page.Items.OrderBy(t => t.Number).ToArray();
-            BindGrid(saved.Id);
-            LoadTableIntoEditor(saved);
-            ShowFeedback($"Mesa #{saved.Number:00} guardada (Capacidad {saved.Capacity}, Versión {saved.Version}).", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            if (createMode && error.StatusCode is null)
+            saveBtn.Enabled = false;
+            saveBtn.IsLoading = true;
+            try
             {
-                uncertainCreateNumber = number;
-                ShowFeedback($"{error.Message} No se confirmó si la mesa fue creada. Pulsa «Actualizar mesas» antes de reintentar.", isError: true);
-                return;
-            }
-            if (!createMode && selectedTable is { } current && error.StatusCode == HttpStatusCode.Conflict)
-            {
-                try
+                if (isCreate)
                 {
-                    var reloaded = await tables.GetByIdAsync(current.Id, cts.Token);
-                    LoadTableIntoEditor(reloaded);
-                    ShowFeedback($"{error.Message} Se recargó la Mesa #{reloaded.Number:00} (Versión {reloaded.Version}).", isError: true);
-                    return;
+                    await tables.CreateAsync(new CreateTableRequestDto
+                    {
+                        Number = (int)number.Value,
+                        Capacity = (int)capacity.Value,
+                        Location = string.IsNullOrWhiteSpace(location.Text) ? null : location.Text.Trim()
+                    }, CancellationToken.None);
                 }
-                catch (ApiException) { }
-                catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
-            }
-            ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private async Task ChangeSelectedTableStatusAsync()
-    {
-        if (pendingOperation is not null || createMode || selectedTable is not { } current) return;
-        if (statusCombo.SelectedItem is not StatusItem { Status: var targetStatus }) return;
-
-        if (current.Status == TableStatus.Occupied && targetStatus != TableStatus.Occupied)
-        {
-            var confirm = MessageBox.Show(
-                this,
-                $"La Mesa #{current.Number:00} figura como Ocupada.\n\nEl servidor rechazará el cambio si la mesa mantiene órdenes activas sin pagar o cancelar.\n¿Deseas solicitar el cambio a «{TableApiService.FormatStatus(targetStatus)}»?",
-                "Confirmar cambio de estado de mesa",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            if (confirm != DialogResult.Yes) return;
-        }
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            await tables.ChangeStatusAsync(current.Id, targetStatus, current.Version, cts.Token);
-            var refreshed = await tables.GetByIdAsync(current.Id, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentTables = currentTables.Select(t => t.Id == refreshed.Id ? refreshed : t).ToArray();
-            BindGrid(refreshed.Id);
-            LoadTableIntoEditor(refreshed);
-            ShowFeedback($"Mesa #{refreshed.Number:00} actualizada a «{TableApiService.FormatStatus(refreshed.Status)}» (Versión {refreshed.Version}).", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            if (error.StatusCode == HttpStatusCode.Conflict)
-            {
-                try
+                else
                 {
-                    var reloaded = await tables.GetByIdAsync(current.Id, cts.Token);
-                    currentTables = currentTables.Select(t => t.Id == reloaded.Id ? reloaded : t).ToArray();
-                    BindGrid(reloaded.Id);
-                    LoadTableIntoEditor(reloaded);
-                    ShowFeedback(
-                        $"No se pudo cambiar el estado de la Mesa #{reloaded.Number:00} (puede tener órdenes activas o su versión cambió). Estado actual: {TableApiService.FormatStatus(reloaded.Status)}.",
-                        isError: true);
-                    return;
+                    await tables.UpdateAsync(existing!.Id, new UpdateTableRequestDto
+                    {
+                        Number = (int)number.Value,
+                        Capacity = (int)capacity.Value,
+                        Location = string.IsNullOrWhiteSpace(location.Text) ? null : location.Text.Trim(),
+                        Version = existing.Version
+                    }, CancellationToken.None);
                 }
-                catch (ApiException) { }
-                catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
             }
-            ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private void EnterCreateMode()
-    {
-        createMode = true;
-        selectedTable = null;
-        editorTitleLabel.Text = "Crear nueva mesa";
-        numberInput.Value = currentTables.Count > 0 ? Math.Min(9999, currentTables.Max(t => t.Number) + 1) : 1;
-        capacityInput.Value = 4;
-        locationInput.Clear();
-        statusCombo.SelectedIndex = 0;
-        changeStatusButton.Enabled = false;
-    }
-
-    private void LoadTableIntoEditor(TableDto table)
-    {
-        createMode = false;
-        selectedTable = table;
-        editorTitleLabel.Text = $"Editar Mesa #{table.Number:00} (ID #{table.Id}) · Versión {table.Version}";
-        numberInput.Value = Math.Clamp(table.Number, (int)numberInput.Minimum, (int)numberInput.Maximum);
-        capacityInput.Value = Math.Clamp(table.Capacity, (int)capacityInput.Minimum, (int)capacityInput.Maximum);
-        locationInput.Text = table.Location ?? "";
-        for (var i = 0; i < statusCombo.Items.Count; i++)
-        {
-            if (statusCombo.Items[i] is StatusItem item && item.Status == table.Status)
+            catch (ApiException ex)
             {
-                statusCombo.SelectedIndex = i;
-                break;
+                dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error);
+                saveBtn.IsLoading = false;
+                saveBtn.Enabled = true;
             }
+        };
+
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            await RefreshTablesAsync(existing?.Id);
+            feedback.ShowMessage("Mesa guardada correctamente.", SigerBannerTone.Success);
         }
-        changeStatusButton.Enabled = pendingOperation is null;
+    }
+
+    private async Task OpenStatusDialogAsync(TableDto table)
+    {
+        using var dialog = new SigerDialog($"Estado — Mesa {table.Number:00}", 420, 260);
+        var select = new SigerSelect { Dock = DockStyle.Top, AccessibleName = "Nuevo estado" };
+        var idx = 0;
+        var all = Enum.GetValues<TableStatus>();
+        var items = new List<object>();
+        for (var i = 0; i < all.Length; i++)
+        {
+            items.Add(new StatusItem(all[i], TableApiService.FormatStatus(all[i])));
+            if (all[i] == table.Status) idx = i;
+        }
+        select.SetItems(items, idx);
+
+        dialog.SetBody(Field("Nuevo estado", select, 4));
+        var cancelBtn = new SigerButton("Cancelar", SigerButtonVariant.Secondary) { DialogResult = DialogResult.Cancel };
+        var saveBtn = new SigerButton("Aplicar estado", SigerButtonVariant.Primary);
+        dialog.AddFooterButton(saveBtn);
+        dialog.AddFooterButton(cancelBtn);
+        dialog.CancelButton = cancelBtn;
+
+        saveBtn.Click += async (_, _) =>
+        {
+            if (select.SelectedItem is not StatusItem chosen) return;
+            saveBtn.Enabled = false;
+            saveBtn.IsLoading = true;
+            try
+            {
+                await tables.ChangeStatusAsync(table.Id, chosen.Status, table.Version, CancellationToken.None);
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+            }
+            catch (ApiException ex)
+            {
+                dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error);
+                saveBtn.IsLoading = false;
+                saveBtn.Enabled = true;
+            }
+        };
+
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            await RefreshTablesAsync(table.Id);
+            feedback.ShowMessage($"Estado de Mesa {table.Number:00} actualizado.", SigerBannerTone.Success);
+        }
     }
 
     private void BindGrid(long? preferredId)
@@ -293,146 +255,66 @@ internal sealed class TablesForm : UserControl
         try
         {
             grid.Rows.Clear();
-            int selectedIndex = -1;
+            var sel = -1;
             for (var i = 0; i < currentTables.Count; i++)
             {
                 var t = currentTables[i];
-                var rowIndex = grid.Rows.Add(
-                    $"#{t.Id}",
-                    $"Mesa #{t.Number:00}",
-                    $"{t.Capacity} personas",
-                    string.IsNullOrWhiteSpace(t.Location) ? "Salón general" : t.Location,
-                    TableApiService.FormatStatus(t.Status),
-                    t.Version.ToString(CultureInfo.InvariantCulture));
-                grid.Rows[rowIndex].Tag = t;
-                if (preferredId.HasValue && t.Id == preferredId.Value)
-                    selectedIndex = rowIndex;
+                var idx = grid.Rows.Add($"Mesa {t.Number:00}", $"{t.Capacity} personas", string.IsNullOrWhiteSpace(t.Location) ? "Salón principal" : t.Location, TableApiService.FormatStatus(t.Status));
+                grid.Rows[idx].Tag = t;
+                if (preferredId.HasValue && t.Id == preferredId.Value) sel = idx;
             }
-
-            if (selectedIndex >= 0)
-            {
-                grid.ClearSelection();
-                grid.Rows[selectedIndex].Selected = true;
-                grid.CurrentCell = grid.Rows[selectedIndex].Cells[0];
-            }
+            if (sel >= 0) { grid.Rows[sel].Selected = true; selectedTable = currentTables[sel]; }
+            else if (currentTables.Count > 0) { grid.Rows[0].Selected = true; selectedTable = currentTables[0]; }
+            else selectedTable = null;
         }
         finally
         {
             suppressSelectionChanged = false;
         }
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        var has = selectedTable is not null && pendingOperation is null;
+        editButton.Enabled = statusButton.Enabled = has;
     }
 
     private Control BuildToolbar()
     {
-        var bar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
-            Margin = new Padding(0, 0, 0, 12)
-        };
-        refreshButton.Margin = new Padding(0, 0, 10, 0);
-        bar.Controls.Add(refreshButton);
-        bar.Controls.Add(newModeButton);
+        var bar = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Canvas, Margin = new Padding(0, 0, 0, 12) };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.Controls.Add(refreshButton, 0, 0);
+
+        var right = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = ThemeColors.Canvas };
+        editButton.Margin = new Padding(0, 0, 8, 0);
+        statusButton.Margin = new Padding(0, 0, 8, 0);
+        right.Controls.Add(editButton);
+        right.Controls.Add(statusButton);
+        right.Controls.Add(newButton);
+        bar.Controls.Add(right, 1, 0);
         return bar;
     }
 
-    private Control BuildGridCard()
+    private static Control Field(string caption, Control input, int bottomMargin)
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
-
-        var heading = DesktopTheme.Label("1. Mesas configuradas", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
-
-        DesktopTheme.ConfigureGrid(grid, "Listado de mesas", 205);
-
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", HeaderText = "ID", FillWeight = 10 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Number", HeaderText = "Número", FillWeight = 18 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Capacity", HeaderText = "Capacidad", FillWeight = 18 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Location", HeaderText = "Ubicación", FillWeight = 26 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 18 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Version", HeaderText = "Versión", FillWeight = 10 });
-
-        card.Controls.Add(grid);
-        return card;
+        var p = DesktopTheme.Stack();
+        p.Dock = DockStyle.Top;
+        p.BackColor = ThemeColors.Surface;
+        p.Margin = new Padding(0, 0, 0, bottomMargin);
+        p.Controls.Add(new Label { Text = caption, Font = ThemeTypography.Small, ForeColor = ThemeColors.InkSoft, AutoSize = true, Margin = new Padding(0, 0, 0, 4) });
+        input.Dock = DockStyle.Top;
+        p.Controls.Add(input);
+        return p;
     }
-
-    private Control BuildEditorCard()
-    {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        editorTitleLabel.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(editorTitleLabel);
-
-        var fields = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 8)
-        };
-        numberInput.AccessibleName = "Número de mesa";
-        capacityInput.AccessibleName = "Capacidad de personas";
-        locationInput.AccessibleName = "Ubicación de la mesa";
-        statusCombo.AccessibleName = "Estado operativo de la mesa";
-
-        fields.Controls.Add(LabeledField("Número de mesa", numberInput));
-        fields.Controls.Add(LabeledField("Capacidad", capacityInput));
-        fields.Controls.Add(LabeledField("Ubicación (opcional)", locationInput));
-        fields.Controls.Add(LabeledField("Estado operativo", statusCombo));
-        card.Controls.Add(fields);
-
-        protectionNoteLabel.MaximumSize = new Size(880, 0);
-        protectionNoteLabel.Margin = new Padding(0, 0, 0, 12);
-        card.Controls.Add(protectionNoteLabel);
-
-        var actions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = Padding.Empty
-        };
-        saveButton.Margin = new Padding(0, 0, 10, 0);
-        actions.Controls.Add(saveButton);
-        actions.Controls.Add(changeStatusButton);
-        card.Controls.Add(actions);
-
-        return card;
-    }
-
-    private static Control LabeledField(string caption, Control input) =>
-        DesktopTheme.LabeledField(caption, input);
 
     private void SetBusy(bool busy)
     {
-        refreshButton.Enabled = newModeButton.Enabled = grid.Enabled =
-            numberInput.Enabled = capacityInput.Enabled = locationInput.Enabled =
-            statusCombo.Enabled = saveButton.Enabled = !busy;
-        changeStatusButton.Enabled = !busy && !createMode && selectedTable is not null;
-        progress.Visible = busy;
+        refreshButton.Enabled = newButton.Enabled = grid.Enabled = !busy;
+        UpdateButtons();
         UseWaitCursor = busy;
     }
 
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
-
-    private sealed record StatusItem(TableStatus Status, string Label)
-    {
-        public override string ToString() => Label;
-    }
+    private sealed record StatusItem(TableStatus Status, string Label) { public override string ToString() => Label; }
 }

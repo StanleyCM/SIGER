@@ -1,6 +1,8 @@
 using System.ComponentModel.DataAnnotations;
-using System.Windows.Forms.Automation;
+using System.Drawing.Drawing2D;
+using System.Reflection;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
 using SIGER.Desktop.Services;
 
 namespace SIGER.Desktop.Forms.Authentication;
@@ -8,12 +10,25 @@ namespace SIGER.Desktop.Forms.Authentication;
 internal sealed class LoginForm : Form
 {
     private readonly AuthApiService auth;
-    private readonly TextBox email = new() { AccessibleName = "Correo electrónico", MaxLength = 150 };
-    private readonly TextBox password = new() { AccessibleName = "Contraseña", UseSystemPasswordChar = true };
-    private readonly CheckBox reveal = new() { Text = "Mostrar contraseña", AutoSize = true };
-    private readonly Button signIn = DesktopTheme.Button("Iniciar sesión", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5 };
+    private readonly SigerTextBox email = new()
+    {
+        AccessibleName = "Correo electrónico",
+        MaxLength = 150,
+        PlaceholderText = "correo@restaurante.com"
+    };
+    private readonly SigerTextBox password = new(passwordField: true)
+    {
+        AccessibleName = "Contraseña",
+        PlaceholderText = "Ingresa tu contraseña"
+    };
+    private readonly SigerButton signIn = new("Iniciar sesión", SigerButtonVariant.Primary)
+    {
+        TrailingIcon = SigerIcon.ArrowRight,
+        CornerRadius = ThemeMetrics.RadiusSm,
+        Height = 44,
+        MinimumSize = new Size(0, 44)
+    };
+    private readonly SigerBanner feedback = new();
     private CancellationTokenSource? pendingLogin;
 
     internal event EventHandler? Authenticated;
@@ -24,23 +39,36 @@ internal sealed class LoginForm : Form
         Text = "Iniciar sesión | Superior Kitchen Essentials";
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(760, 555);
-        ClientSize = new Size(970, 595);
-        Font = DesktopTheme.Body;
-        BackColor = DesktopTheme.Paper;
+        MinimumSize = new Size(780, 520);
+        ClientSize = new Size(960, 580);
+        Font = ThemeTypography.Body;
+        BackColor = ThemeColors.Surface;
+        DoubleBuffered = true;
 
-        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43));
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57));
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
         split.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        split.Controls.Add(BuildBrand(), 0, 0);
-        split.Controls.Add(BuildSignIn(), 1, 0);
+
+        split.Controls.Add(new BrandAtmospherePanel { Dock = DockStyle.Fill, Margin = Padding.Empty }, 0, 0);
+        split.Controls.Add(BuildSignInArea(), 1, 0);
         Controls.Add(split);
 
-        if (notice is not null) ShowFeedback(notice, isError: false);
+        if (!string.IsNullOrWhiteSpace(notice))
+            ShowFeedback(notice, isError: false);
+
         AcceptButton = signIn;
-        ActiveControl = email;
-        reveal.CheckedChanged += (_, _) => password.UseSystemPasswordChar = !reveal.Checked;
+        ActiveControl = email.InnerTextBox;
+
+        email.TextChanged += (_, _) => ClearFieldErrors();
+        password.TextChanged += (_, _) => ClearFieldErrors();
         signIn.Click += SignInAsync;
     }
 
@@ -50,92 +78,130 @@ internal sealed class LoginForm : Form
         if (!e.Cancel) pendingLogin?.Cancel();
     }
 
-    private static Control BuildBrand()
+    private Control BuildSignInArea()
     {
-        var brand = CenteredColumn(34);
-        brand.BackColor = DesktopTheme.Sidebar;
-        var content = Stack();
-        content.Controls.Add(new Panel { BackColor = DesktopTheme.Olive, Size = new Size(42, 3), Margin = new Padding(0, 0, 0, 16) });
-        content.Controls.Add(DesktopTheme.Label("Superior", DesktopTheme.Display, DesktopTheme.Cream));
-        content.Controls.Add(DesktopTheme.Label("Kitchen Essentials", DesktopTheme.BrandSubtitle, DesktopTheme.SoftOlive));
-        var caption = DesktopTheme.Label("Acceso para el equipo del restaurante.", DesktopTheme.Body, DesktopTheme.Cream);
-        caption.Margin = new Padding(0, 24, 0, 0);
-        content.Controls.Add(caption);
-        brand.Controls.Add(content, 0, 1);
-        return brand;
-    }
+        // Superficie Marfil directa y limpia, sin tarjeta anidada innecesaria.
+        var host = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Surface,
+            Padding = new Padding(44, 24, 44, 24),
+            Margin = Padding.Empty
+        };
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        host.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        host.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        host.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
 
-    private Control BuildSignIn()
-    {
-        var host = CenteredColumn(30);
-        var form = Stack();
-        form.MaximumSize = new Size(380, 0);
-        form.Anchor = AnchorStyles.None;
-        form.MinimumSize = new Size(315, 0);
-        form.Controls.Add(DesktopTheme.Label("Inicia sesión", DesktopTheme.Display, DesktopTheme.Ink));
-        var hint = DesktopTheme.Label("Usa tu cuenta del restaurante.", DesktopTheme.Body, DesktopTheme.Muted);
-        hint.Margin = new Padding(0, 8, 0, 25);
-        form.Controls.Add(hint);
-        AddField(form, "&Correo electrónico", email);
-        AddField(form, "Contra&seña", password);
-        reveal.ForeColor = DesktopTheme.Muted;
-        reveal.Margin = new Padding(0, 5, 0, 15);
-        form.Controls.Add(reveal);
-        feedback.MaximumSize = new Size(310, 0);
-        feedback.MinimumSize = new Size(0, 45);
-        feedback.AccessibleRole = AccessibleRole.Alert;
+        var form = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.None,
+            MinimumSize = new Size(340, 0),
+            MaximumSize = new Size(380, 0),
+            BackColor = ThemeColors.Surface,
+            Margin = Padding.Empty
+        };
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        var title = new Label
+        {
+            Text = "Inicia sesión",
+            Font = ThemeTypography.HeroTitle,
+            ForeColor = ThemeColors.Ink,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        form.Controls.Add(title);
+
+        var subtitle = new Label
+        {
+            Text = "Accede con tu cuenta de empleado para comenzar el turno.",
+            Font = ThemeTypography.Body,
+            ForeColor = ThemeColors.Muted,
+            AutoSize = true,
+            MaximumSize = new Size(360, 0),
+            Margin = new Padding(0, 0, 0, 20)
+        };
+        form.Controls.Add(subtitle);
+
+        form.Controls.Add(new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 1,
+            BackColor = ThemeColors.Line,
+            Margin = new Padding(0, 0, 0, 22)
+        });
+
+        AddField(form, "&Correo electrónico", email, bottomMargin: 16);
+        AddField(form, "Contra&seña", password, bottomMargin: 18);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 12);
         form.Controls.Add(feedback);
-        signIn.Dock = DockStyle.Fill;
-        signIn.Margin = Padding.Empty;
+
+        signIn.Dock = DockStyle.Top;
+        signIn.Margin = new Padding(0, 4, 0, 0);
         form.Controls.Add(signIn);
-        progress.Dock = DockStyle.Fill;
-        progress.AccessibleName = "Inicio de sesión en curso";
-        progress.Margin = new Padding(0, 8, 0, 0);
-        form.Controls.Add(progress);
+
+        var footerNote = new Label
+        {
+            Text = "Superior Kitchen Essentials  ·  SIGER Desktop",
+            Font = ThemeTypography.Small,
+            ForeColor = ThemeColors.Muted,
+            AutoSize = true,
+            Margin = new Padding(0, 22, 0, 0)
+        };
+        form.Controls.Add(footerNote);
+
         host.Controls.Add(form, 0, 1);
         return host;
     }
 
-    private static TableLayoutPanel Stack() => new()
+    private static void AddField(TableLayoutPanel form, string caption, SigerTextBox input, int bottomMargin)
     {
-        ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
-    };
+        var label = new Label
+        {
+            Text = caption,
+            Font = ThemeTypography.Strong,
+            ForeColor = ThemeColors.InkSoft,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        form.Controls.Add(label);
 
-    private static TableLayoutPanel CenteredColumn(int padding)
-    {
-        var column = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(padding), Margin = Padding.Empty };
-        column.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        column.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        column.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        column.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        return column;
+        input.Dock = DockStyle.Top;
+        input.Width = 360;
+        input.Margin = new Padding(0, 0, 0, bottomMargin);
+        form.Controls.Add(input);
     }
 
-    private static void AddField(TableLayoutPanel form, string title, TextBox input)
+    private void ClearFieldErrors()
     {
-        var label = DesktopTheme.Label(title, DesktopTheme.Strong, DesktopTheme.Ink);
-        label.Margin = new Padding(0, 0, 0, 5);
-        form.Controls.Add(label);
-        input.Dock = DockStyle.Fill;
-        input.Margin = new Padding(0, 0, 0, 12);
-        input.BorderStyle = BorderStyle.FixedSingle;
-        input.BackColor = Color.White;
-        input.ForeColor = DesktopTheme.Ink;
-        input.Font = DesktopTheme.Body;
-        form.Controls.Add(input);
+        if (email.HasError) email.HasError = false;
+        if (password.HasError) password.HasError = false;
     }
 
     private async void SignInAsync(object? sender, EventArgs e)
     {
         if (pendingLogin is not null) return;
-        if (!new EmailAddressAttribute().IsValid(email.Text.Trim()) || email.Text.Trim().Length == 0)
+
+        var trimmedEmail = email.Text.Trim();
+        if (!new EmailAddressAttribute().IsValid(trimmedEmail) || trimmedEmail.Length == 0)
         {
+            email.HasError = true;
             ShowFeedback("Escribe un correo electrónico válido.", isError: true);
             email.Focus();
             return;
         }
+
         if (string.IsNullOrWhiteSpace(password.Text))
         {
+            password.HasError = true;
             ShowFeedback("Escribe tu contraseña.", isError: true);
             password.Focus();
             return;
@@ -143,8 +209,10 @@ internal sealed class LoginForm : Form
 
         using var request = new CancellationTokenSource();
         pendingLogin = request;
+        ClearFieldErrors();
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+
         var authenticated = false;
         try
         {
@@ -154,7 +222,8 @@ internal sealed class LoginForm : Form
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (ApiException exception)
         {
-            if (!request.IsCancellationRequested) ShowFeedback(exception.Message, isError: true);
+            if (!request.IsCancellationRequested)
+                ShowFeedback(exception.Message, isError: true);
         }
         finally
         {
@@ -162,29 +231,161 @@ internal sealed class LoginForm : Form
             if (!IsDisposed)
             {
                 password.Clear();
-                reveal.Checked = false;
+                password.UseSystemPasswordChar = true;
                 SetBusy(false);
             }
         }
 
-        if (authenticated && !IsDisposed) Authenticated?.Invoke(this, EventArgs.Empty);
-        else if (!IsDisposed) password.Focus();
+        if (authenticated && !IsDisposed)
+            Authenticated?.Invoke(this, EventArgs.Empty);
+        else if (!IsDisposed)
+            password.Focus();
     }
 
     private void SetBusy(bool busy)
     {
-        email.Enabled = password.Enabled = reveal.Enabled = signIn.Enabled = !busy;
-        signIn.Text = busy ? "Iniciando sesión…" : "Iniciar sesión";
-        progress.Visible = busy;
+        email.Enabled = !busy;
+        password.Enabled = !busy;
+        signIn.Enabled = !busy;
+        signIn.IsLoading = busy;
+        signIn.Text = busy ? "Iniciando sesión" : "Iniciar sesión";
         UseWaitCursor = busy;
     }
 
     private void ShowFeedback(string message, bool isError)
     {
-        feedback.ForeColor = isError ? DesktopTheme.Error : DesktopTheme.Muted;
-        feedback.Text = message;
-        if (message.Length > 0 && feedback.IsHandleCreated)
-            feedback.AccessibilityObject.RaiseAutomationNotification(
-                AutomationNotificationKind.ActionCompleted, AutomationNotificationProcessing.ImportantMostRecent, message);
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            feedback.Clear();
+            return;
+        }
+
+        feedback.ShowMessage(message, isError ? SigerBannerTone.Error : SigerBannerTone.Info);
+    }
+
+    private sealed class BrandAtmospherePanel : Panel
+    {
+        private readonly Image? backgroundPhoto;
+
+        internal BrandAtmospherePanel()
+        {
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+            DoubleBuffered = true;
+            BackColor = ThemeColors.Espresso;
+            backgroundPhoto = LoadEmbeddedPhoto();
+        }
+
+        private static Image? LoadEmbeddedPhoto()
+        {
+            try
+            {
+                var assembly = Assembly.GetExecutingAssembly();
+                var resourceName = assembly.GetManifestResourceNames()
+                    .FirstOrDefault(n => n.EndsWith("login-atmosphere.jpg", StringComparison.OrdinalIgnoreCase));
+                if (resourceName is null) return null;
+
+                using var stream = assembly.GetManifestResourceStream(resourceName);
+                if (stream is null) return null;
+
+                using var ms = new MemoryStream();
+                stream.CopyTo(ms);
+                ms.Position = 0;
+                return Image.FromStream(ms);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            using (var baseBrush = new SolidBrush(ThemeColors.Espresso))
+                g.FillRectangle(baseBrush, ClientRectangle);
+
+            if (backgroundPhoto is not null && Width > 0 && Height > 0)
+            {
+                var src = ComputeCoverCrop(backgroundPhoto.Size, ClientSize);
+                g.DrawImage(backgroundPhoto, ClientRectangle, src, GraphicsUnit.Pixel);
+            }
+
+            using (var shade = new LinearGradientBrush(
+                ClientRectangle,
+                Color.FromArgb(196, 30, 23, 18),
+                Color.FromArgb(240, 30, 23, 18),
+                LinearGradientMode.Vertical))
+            {
+                var blend = new ColorBlend(3)
+                {
+                    Colors =
+                    [
+                        Color.FromArgb(190, 30, 23, 18),
+                        Color.FromArgb(145, 30, 23, 18),
+                        Color.FromArgb(242, 30, 23, 18)
+                    ],
+                    Positions = [0f, 0.50f, 1f]
+                };
+                shade.InterpolationColors = blend;
+                g.FillRectangle(shade, ClientRectangle);
+            }
+
+            var padX = ThemeMetrics.Scale(32, DeviceDpi);
+            var padBottom = ThemeMetrics.Scale(34, DeviceDpi);
+            var contentWidth = Math.Max(160, Width - padX * 2);
+
+            var subtitleHeight = ThemeMetrics.Scale(22, DeviceDpi);
+            var subtitleY = Height - padBottom - subtitleHeight;
+
+            var titleHeight = ThemeMetrics.Scale(40, DeviceDpi);
+            var titleY = subtitleY - titleHeight + ThemeMetrics.Scale(2, DeviceDpi);
+
+            TextRenderer.DrawText(
+                g, "Superior", ThemeTypography.HeroTitle,
+                new Rectangle(padX, titleY, contentWidth, titleHeight),
+                ThemeColors.OnDark,
+                TextFormatFlags.Left | TextFormatFlags.Bottom | TextFormatFlags.NoPrefix);
+
+            TextRenderer.DrawText(
+                g, "KITCHEN ESSENTIALS  ·  SIGER", ThemeTypography.Caption,
+                new Rectangle(padX, subtitleY, contentWidth, subtitleHeight),
+                ThemeColors.WarmBrown,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        private static Rectangle ComputeCoverCrop(Size imageSize, Size targetSize)
+        {
+            var imgRatio = (float)imageSize.Width / imageSize.Height;
+            var targetRatio = (float)targetSize.Width / targetSize.Height;
+
+            if (imgRatio > targetRatio)
+            {
+                var cropWidth = (int)MathF.Round(imageSize.Height * targetRatio);
+                var x = (imageSize.Width - cropWidth) / 2;
+                return new Rectangle(x, 0, cropWidth, imageSize.Height);
+            }
+            else
+            {
+                var cropHeight = (int)MathF.Round(imageSize.Width / targetRatio);
+                var y = (imageSize.Height - cropHeight) / 2;
+                return new Rectangle(0, y, imageSize.Width, cropHeight);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                backgroundPhoto?.Dispose();
+            base.Dispose(disposing);
+        }
     }
 }

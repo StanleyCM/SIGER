@@ -19,9 +19,9 @@ public sealed class OrdersController(IOrderService service) : ControllerBase
     public async Task<IActionResult> GetPaged([Range(1, int.MaxValue)] int pageNumber = 1, [Range(1, 200)] int pageSize = 20,
         DateTimeOffset? startDate = null, DateTimeOffset? endDate = null, long? tableId = null,
         [EnumDataType(typeof(SIGER.Domain.Enums.OrderStatus))] SIGER.Domain.Enums.OrderStatus? status = null,
-        long? orderId = null, CancellationToken cancellationToken = default) =>
+        long? orderId = null, bool eligibleForPayment = false, CancellationToken cancellationToken = default) =>
         (await service.GetPagedAsync(pageNumber, pageSize, startDate?.ToUniversalTime(), endDate?.ToUniversalTime(),
-            tableId, status, orderId, cancellationToken)).ToHttp(this);
+            tableId, status, orderId, cancellationToken, eligibleForPayment)).ToHttp(this);
 
     [HttpGet("{id:long}")]
     [ProducesResponseType(typeof(OrderDto), 200)]

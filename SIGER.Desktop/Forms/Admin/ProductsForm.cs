@@ -1,146 +1,221 @@
-using System.Globalization;
-using System.Net;
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Categories;
 using SIGER.Application.DTOs.Products;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Services;
 
 namespace SIGER.Desktop.Forms.Admin;
 
+/// <summary>
+/// Catálogo visual de Productos: cuadrícula responsive con tarjetas reutilizables (pool),
+/// skeletons discretos durante la carga inicial (cero pantallas blancas), imágenes con doble búfer
+/// y aparición suave, y edición modal moderna.
+/// </summary>
 internal sealed class ProductsForm : UserControl
 {
-    private const int DefaultPageSize = 20;
+    private const int DefaultPageSize = 30;
+    private const int InitialSkeletonCount = 8;
 
     private readonly ProductApiService products;
     private readonly CategoryApiService categories;
 
-    private readonly ComboBox categoryFilterCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly Button refreshButton = DesktopTheme.Button("&Buscar / Actualizar", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button newModeButton = DesktopTheme.Button("&Nuevo producto", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button prevPageButton = DesktopTheme.Button("◀ Anterior", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button nextPageButton = DesktopTheme.Button("Siguiente ▶", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label pageStatusLabel = DesktopTheme.Label("Página 1 de 1", DesktopTheme.Small, DesktopTheme.Muted);
+    private readonly SigerTextBox searchInput = new()
+    {
+        AccessibleName = "Buscar producto",
+        PlaceholderText = "Buscar producto…",
+        LeadingIcon = SigerIcon.Search,
+        Width = 260,
+        Height = 38,
+        MinimumSize = new Size(190, 38)
+    };
+    private readonly SigerSelect categoryFilterSelect = new()
+    {
+        AccessibleName = "Filtrar por categoría",
+        Width = 210,
+        Height = 38,
+        PlaceholderText = "Todas las categorías"
+    };
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary)
+    {
+        LeadingIcon = SigerIcon.Refresh,
+        Height = 38,
+        MinimumSize = new Size(118, 38)
+    };
+    private readonly SigerButton newButton = new("Nuevo producto", SigerButtonVariant.Primary)
+    {
+        LeadingIcon = SigerIcon.Plus,
+        Height = 38,
+        MinimumSize = new Size(154, 38)
+    };
 
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
+    private readonly SigerBanner feedback = new();
+    private readonly SigerScrollFlowPanel cardsBoard = new()
+    {
+        MinCardWidth = 228,
+        MaxCardWidth = 316,
+        CardGap = 14
+    };
+    private readonly SigerEmptyState emptyState = new(
+        "Sin productos para mostrar",
+        "Prueba limpiando la búsqueda o cambia la categoría seleccionada.",
+        SigerIcon.Products)
+    {
+        Dock = DockStyle.Top,
+        Visible = false
+    };
 
-    private readonly DataGridView grid = new();
+    private readonly SigerButton prevPageButton = new("Anterior", SigerButtonVariant.Secondary)
+    {
+        ButtonSize = SigerButtonSize.Compact,
+        MinimumSize = new Size(88, 32)
+    };
+    private readonly SigerButton nextPageButton = new("Siguiente", SigerButtonVariant.Secondary)
+    {
+        ButtonSize = SigerButtonSize.Compact,
+        MinimumSize = new Size(88, 32)
+    };
+    private readonly Label pageStatusLabel = new() { Text = "Cargando catálogo…", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true };
 
-    private readonly Label editorTitleLabel = DesktopTheme.Label("Crear nuevo producto", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly ComboBox categoryCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
-    private readonly TextBox nameInput = new() { MaxLength = 120, Width = 220 };
-    private readonly NumericUpDown priceInput = new() { DecimalPlaces = 2, Minimum = 0m, Maximum = 999999.99m, Increment = 1.00m, Width = 120 };
-    private readonly TextBox descriptionInput = new() { MaxLength = 300, Width = 260 };
-    private readonly TextBox imageUrlInput = new() { MaxLength = 500, Width = 250 };
-    private readonly CheckBox availableCheck = new() { Text = "Disponible al crear", Checked = true, AutoSize = true };
-    private readonly Button saveButton = DesktopTheme.Button("&Guardar producto", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button toggleAvailabilityButton = DesktopTheme.Button("Cambiar disponibilidad", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+    private readonly List<ProductCatalogCard> cardPool = [];
+    private readonly List<ProductSkeletonCard> skeletonCards = [];
+    private bool showingSkeletons;
 
     private IReadOnlyList<CategoryDto> loadedCategories = [];
     private IReadOnlyList<ProductDto> currentProducts = [];
-    private ProductDto? selectedProduct;
-    private bool createMode = true;
-    private string? uncertainCreateName;
     private int currentPage = 1;
     private int totalPages = 1;
     private int totalCount;
-    private bool suppressSelectionChanged;
+    private bool initialized;
+    private bool suppressFilterReload;
     private CancellationTokenSource? pendingOperation;
+    private CancellationTokenSource? imageLoadCts;
+    private bool searchPending;
+    private readonly System.Windows.Forms.Timer searchDebounceTimer = new() { Interval = 180 };
 
     internal ProductsForm(ProductApiService products, CategoryApiService categories)
     {
         this.products = products;
         this.categories = categories;
 
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildToolbar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Operación de productos en curso"));
-        root.Controls.Add(BuildGridCard());
-        root.Controls.Add(BuildEditorCard());
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        root.Controls.Add(BuildToolbar(), 0, 0);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 1);
+
+        var boardHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        boardHost.Controls.Add(cardsBoard);
+        boardHost.Controls.Add(emptyState);
+        root.Controls.Add(boardHost, 0, 2);
+
+        root.Controls.Add(BuildPager(), 0, 3);
         Controls.Add(root);
 
-        refreshButton.Click += async (_, _) =>
+        searchDebounceTimer.Tick += (_, _) =>
         {
-            uncertainCreateName = null;
-            await LoadProductsAsync(1, selectedProduct?.Id, reloadCategories: true);
+            searchDebounceTimer.Stop();
+            if (!Visible || IsDisposed) return;
+            searchPending = false;
+            if (initialized) RenderProductCards();
         };
-        newModeButton.Click += (_, _) => EnterCreateMode();
-        prevPageButton.Click += async (_, _) =>
+        searchInput.TextChanged += (_, _) =>
         {
-            if (currentPage > 1) await LoadProductsAsync(currentPage - 1, null);
+            searchPending = true;
+            searchDebounceTimer.Stop();
+            if (Visible) searchDebounceTimer.Start();
         };
-        nextPageButton.Click += async (_, _) =>
+        categoryFilterSelect.SelectedIndexChanged += async (_, _) =>
         {
-            if (currentPage < totalPages) await LoadProductsAsync(currentPage + 1, null);
+            if (initialized && !suppressFilterReload)
+                await LoadProductsAsync(1);
         };
-        saveButton.Click += async (_, _) => await SaveProductAsync();
-        toggleAvailabilityButton.Click += async (_, _) => await ToggleAvailabilityAsync();
+        refreshButton.Click += async (_, _) => await EnsureLoadedAsync();
+        newButton.Click += async (_, _) => await OpenProductDialogAsync(null);
+        prevPageButton.Click += async (_, _) => { if (currentPage > 1) await LoadProductsAsync(currentPage - 1); };
+        nextPageButton.Click += async (_, _) => { if (currentPage < totalPages) await LoadProductsAsync(currentPage + 1); };
+    }
 
-        grid.SelectionChanged += (_, _) =>
-        {
-            if (suppressSelectionChanged) return;
-            if (grid.CurrentRow?.Tag is ProductDto product)
-                LoadProductIntoEditor(product);
-        };
-
-        EnterCreateMode();
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible)
+            searchDebounceTimer?.Stop();
+        else if (searchPending)
+            searchDebounceTimer.Start();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            searchDebounceTimer.Stop();
+            searchDebounceTimer.Dispose();
+            imageLoadCts?.Cancel();
+            imageLoadCts?.Dispose();
             pendingOperation?.Cancel();
             pendingOperation?.Dispose();
+            foreach (var card in cardPool)
+                if (!card.IsDisposed) card.Dispose();
+            cardPool.Clear();
+            foreach (var sk in skeletonCards)
+                if (!sk.IsDisposed) sk.Dispose();
+            skeletonCards.Clear();
         }
         base.Dispose(disposing);
     }
 
-    internal async Task EnsureLoadedAsync() => await LoadProductsAsync(currentPage, selectedProduct?.Id, reloadCategories: true);
+    internal async Task EnsureLoadedAsync() => await LoadProductsAsync(currentPage, reloadCategories: true);
 
-    private async Task LoadProductsAsync(int pageNumber, long? preferredId, bool reloadCategories = false)
+    private async Task LoadProductsAsync(int pageNumber, bool reloadCategories = false)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+
+        if (!initialized && currentProducts.Count == 0)
+            ShowSkeletons();
 
         try
         {
-            if (loadedCategories.Count == 0 || reloadCategories)
-            {
-                var catPage = await categories.GetPagedAsync(1, 200, cts.Token);
-                loadedCategories = catPage.Items.OrderBy(c => c.Name).ToArray();
-                BindCategoryCombos(
-                    (categoryFilterCombo.SelectedItem as CategoryFilterItem)?.CategoryId,
-                    selectedProduct?.CategoryId);
-            }
-
-            var filterCatId = (categoryFilterCombo.SelectedItem as CategoryFilterItem)?.CategoryId;
-            var page = await products.GetPagedAsync(pageNumber, DefaultPageSize, filterCatId, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentProducts = page.Items.ToArray();
-            currentPage = page.PageNumber;
-            totalPages = Math.Max(1, page.TotalPages);
-            totalCount = page.TotalCount;
-            BindGrid(preferredId);
+            await LoadProductsPageAsync(pageNumber, reloadCategories, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (ApiException error)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (!initialized) HideSkeletons();
+                feedback.ShowMessage(error.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -149,117 +224,202 @@ internal sealed class ProductsForm : UserControl
         }
     }
 
-    private async Task SaveProductAsync()
+    private async Task LoadProductsPageAsync(int pageNumber, bool reloadCategories, CancellationToken token)
     {
-        if (pendingOperation is not null) return;
-        if (categoryCombo.SelectedItem is not CategoryComboItem { Category: var cat })
+        var categoryId = (categoryFilterSelect.SelectedItem as CategoryFilterItem)?.CategoryId;
+        var needCategories = reloadCategories || loadedCategories.Count == 0;
+
+        if (needCategories)
         {
-            ShowFeedback("Selecciona una categoría válida para el producto.", isError: true);
-            return;
-        }
+            // Cargar categorías y productos en paralelo para minimizar el tiempo hasta el primer pintado.
+            var catTask = categories.GetPagedAsync(1, 200, token);
+            var prodTask = products.GetPagedAsync(pageNumber, DefaultPageSize, categoryId, token);
+            await Task.WhenAll(catTask, prodTask);
+            if (token.IsCancellationRequested || IsDisposed) return;
 
-        var trimmedName = nameInput.Text.Trim();
-        if (createMode && string.Equals(uncertainCreateName, trimmedName, StringComparison.OrdinalIgnoreCase))
-        {
-            ShowFeedback("El guardado anterior de este producto quedó incierto por red. Pulsa «Buscar / Actualizar» antes de reintentar.", isError: true);
-            return;
-        }
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            ProductDto saved = createMode
-                ? await products.CreateAsync(new CreateProductRequestDto
-                {
-                    CategoryId = cat.Id,
-                    Name = trimmedName,
-                    Description = descriptionInput.Text,
-                    Price = priceInput.Value,
-                    IsAvailable = availableCheck.Checked,
-                    ImageUrl = imageUrlInput.Text
-                }, cts.Token)
-                : await products.UpdateAsync(selectedProduct!.Id, new UpdateProductRequestDto
-                {
-                    CategoryId = cat.Id,
-                    Name = trimmedName,
-                    Description = descriptionInput.Text,
-                    Price = priceInput.Value,
-                    ImageUrl = imageUrlInput.Text,
-                    Version = selectedProduct.Version
-                }, cts.Token);
-
-            uncertainCreateName = null;
-            var filterCatId = (categoryFilterCombo.SelectedItem as CategoryFilterItem)?.CategoryId;
-            var page = await products.GetPagedAsync(currentPage, DefaultPageSize, filterCatId, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentProducts = page.Items.ToArray();
-            totalPages = Math.Max(1, page.TotalPages);
-            totalCount = page.TotalCount;
-            BindGrid(saved.Id);
-            LoadProductIntoEditor(saved);
-            ShowFeedback($"Producto #{saved.Id} ({saved.Name}) guardado. Precio servidor: {saved.Price:C2} · Versión {saved.Version}.", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            if (createMode && error.StatusCode is null)
+            loadedCategories = catTask.Result.Items.OrderBy(c => c.Name).ToArray();
+            if (categoryId.HasValue && !loadedCategories.Any(category => category.Id == categoryId))
             {
-                uncertainCreateName = trimmedName;
-                ShowFeedback($"{error.Message} No se confirmó si el producto fue creado. Pulsa «Buscar / Actualizar» antes de reintentar.", isError: true);
+                categoryId = null;
+                pageNumber = 1;
+                BindCategoryFilter(null);
+                var fallbackPage = await products.GetPagedAsync(1, DefaultPageSize, null, token);
+                if (token.IsCancellationRequested || IsDisposed) return;
+                ApplyLoadedPage(fallbackPage);
                 return;
             }
-            if (!createMode && selectedProduct is { } current && error.StatusCode == HttpStatusCode.Conflict)
+
+            BindCategoryFilter(categoryId);
+            ApplyLoadedPage(prodTask.Result);
+            return;
+        }
+
+        var page = await products.GetPagedAsync(pageNumber, DefaultPageSize, categoryId, token);
+        if (token.IsCancellationRequested || IsDisposed) return;
+        ApplyLoadedPage(page);
+    }
+
+    private void ApplyLoadedPage(SIGER.Application.Base.PaginatedResult<ProductDto> page)
+    {
+        currentProducts = page.Items.ToArray();
+        currentPage = page.PageNumber;
+        totalPages = Math.Max(1, page.TotalPages);
+        totalCount = page.TotalCount;
+        initialized = true;
+
+        RenderProductCards();
+        UpdatePager();
+    }
+
+    private void ShowSkeletons()
+    {
+        if (showingSkeletons || IsDisposed) return;
+        showingSkeletons = true;
+
+        var cardWidth = cardsBoard.ComputeCardWidth();
+        var cardHeight = ProductCatalogCard.GetScaledHeight(DeviceDpi);
+
+        cardsBoard.BeginUpdate();
+        try
+        {
+            emptyState.Visible = false;
+            cardsBoard.Visible = true;
+            cardsBoard.CardControls.Clear();
+
+            while (skeletonCards.Count < InitialSkeletonCount)
+                skeletonCards.Add(new ProductSkeletonCard(cardWidth, cardHeight));
+
+            foreach (var sk in skeletonCards)
             {
-                try
-                {
-                    var reloaded = await products.GetByIdAsync(current.Id, cts.Token);
-                    LoadProductIntoEditor(reloaded);
-                    ShowFeedback($"{error.Message} Se recargó el Producto #{reloaded.Id} (Versión {reloaded.Version}).", isError: true);
-                    return;
-                }
-                catch (ApiException) { }
-                catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
+                sk.Width = cardWidth;
+                sk.Height = cardHeight;
+                sk.Visible = true;
+                cardsBoard.CardControls.Add(sk);
             }
-            ShowFeedback(error.Message, isError: true);
         }
         finally
         {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
+            cardsBoard.EndUpdate(resetScroll: true);
         }
     }
 
-    private async Task ToggleAvailabilityAsync()
+    private void HideSkeletons()
     {
-        if (pendingOperation is not null || createMode || selectedProduct is not { } current) return;
+        if (!showingSkeletons) return;
+        showingSkeletons = false;
+        foreach (var sk in skeletonCards)
+            cardsBoard.CardControls.Remove(sk);
+        cardsBoard.InvalidateCardLayout();
+    }
 
+    private void BindCategoryFilter(long? categoryId)
+    {
+        suppressFilterReload = true;
+        try
+        {
+            var items = new List<object> { new CategoryFilterItem(null, "Todas las categorías") };
+            foreach (var c in loadedCategories)
+                items.Add(new CategoryFilterItem(c.Id, c.Name));
+            categoryFilterSelect.SetItems(items, items.FindIndex(item => ((CategoryFilterItem)item).CategoryId == categoryId));
+        }
+        finally
+        {
+            suppressFilterReload = false;
+        }
+    }
+
+    private void RenderProductCards()
+    {
+        imageLoadCts?.Cancel();
+        imageLoadCts?.Dispose();
+        imageLoadCts = new CancellationTokenSource();
+        var loadToken = imageLoadCts.Token;
+
+        var query = searchInput.Text.Trim();
+        var visible = query.Length == 0
+            ? currentProducts
+            : currentProducts.Where(p =>
+                p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                p.CategoryName.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+        var cardWidth = cardsBoard.ComputeCardWidth();
+        var cardHeight = ProductCatalogCard.GetScaledHeight(DeviceDpi);
+        var actionsAllowed = pendingOperation is null;
+
+        cardsBoard.BeginUpdate();
+        try
+        {
+            if (showingSkeletons)
+                HideSkeletons();
+
+            emptyState.Visible = visible.Count == 0;
+            cardsBoard.Visible = visible.Count > 0;
+
+            while (cardPool.Count < visible.Count)
+            {
+                var created = new ProductCatalogCard
+                {
+                    Width = cardWidth,
+                    Height = cardHeight
+                };
+                created.EditRequested += async (_, product) => await OpenProductDialogAsync(product);
+                created.ToggleAvailabilityRequested += async (_, product) => await ToggleAvailabilityAsync(product);
+                cardPool.Add(created);
+            }
+
+            // Reutilizar controles existentes sin destruir HWNDs ni provocar parpadeos.
+            for (var i = 0; i < visible.Count; i++)
+            {
+                var card = cardPool[i];
+                if (card.Width != cardWidth) card.Width = cardWidth;
+                if (card.Height != cardHeight) card.Height = cardHeight;
+                card.SetActionsEnabled(actionsAllowed);
+                card.Bind(visible[i], loadToken);
+                if (!cardsBoard.CardControls.Contains(card))
+                    cardsBoard.CardControls.Add(card);
+                if (!card.Visible) card.Visible = true;
+                if (cardsBoard.CardControls.GetChildIndex(card) != i)
+                    cardsBoard.CardControls.SetChildIndex(card, i);
+            }
+
+            for (var i = visible.Count; i < cardPool.Count; i++)
+            {
+                var unused = cardPool[i];
+                if (unused.Visible) unused.Visible = false;
+                if (cardsBoard.CardControls.Contains(unused))
+                    cardsBoard.CardControls.Remove(unused);
+            }
+        }
+        finally
+        {
+            cardsBoard.EndUpdate(resetScroll: true);
+        }
+    }
+
+    private async Task ToggleAvailabilityAsync(ProductDto product)
+    {
+        if (pendingOperation is not null) return;
         using var cts = new CancellationTokenSource();
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        var updated = false;
 
         try
         {
-            await products.ChangeAvailabilityAsync(current.Id, !current.IsAvailable, current.Version, cts.Token);
-            var refreshed = await products.GetByIdAsync(current.Id, cts.Token);
+            await products.ChangeAvailabilityAsync(product.Id, !product.IsAvailable, product.Version, cts.Token);
+            updated = true;
             if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentProducts = currentProducts.Select(p => p.Id == refreshed.Id ? refreshed : p).ToArray();
-            BindGrid(refreshed.Id);
-            LoadProductIntoEditor(refreshed);
-            ShowFeedback($"Producto #{refreshed.Id} ahora está {(refreshed.IsAvailable ? "Disponible" : "No disponible")} (Versión {refreshed.Version}).", isError: false);
+            await LoadProductsPageAsync(currentPage, reloadCategories: false, cts.Token);
+            if (!cts.IsCancellationRequested && !IsDisposed)
+                feedback.ShowMessage($"{product.Name}: {(product.IsAvailable ? "marcado como agotado" : "disponible")}.", SigerBannerTone.Success);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+                feedback.ShowMessage(updated ? "El cambio se guardó. Actualiza el catálogo para verificar el estado." : ex.Message,
+                    updated ? SigerBannerTone.Warning : SigerBannerTone.Error);
         }
         finally
         {
@@ -268,240 +428,192 @@ internal sealed class ProductsForm : UserControl
         }
     }
 
-    private void EnterCreateMode()
+    private async Task OpenProductDialogAsync(ProductDto? existing)
     {
-        createMode = true;
-        selectedProduct = null;
-        editorTitleLabel.Text = "Crear nuevo producto";
-        nameInput.Clear();
-        priceInput.Value = 0m;
-        descriptionInput.Clear();
-        imageUrlInput.Clear();
-        availableCheck.Checked = true;
-        availableCheck.Enabled = pendingOperation is null;
-        toggleAvailabilityButton.Enabled = false;
-        toggleAvailabilityButton.Text = "Cambiar disponibilidad";
-    }
+        if (pendingOperation is not null) return;
 
-    private void LoadProductIntoEditor(ProductDto product)
-    {
-        createMode = false;
-        selectedProduct = product;
-        editorTitleLabel.Text = $"Editar producto #{product.Id} ({product.Name}) · Versión {product.Version}";
-        nameInput.Text = product.Name;
-        priceInput.Value = Math.Clamp(product.Price, priceInput.Minimum, priceInput.Maximum);
-        descriptionInput.Text = product.Description ?? "";
-        imageUrlInput.Text = product.ImageUrl ?? "";
-        availableCheck.Checked = product.IsAvailable;
-        availableCheck.Enabled = false;
-        BindCategoryCombos((categoryFilterCombo.SelectedItem as CategoryFilterItem)?.CategoryId, product.CategoryId);
-        toggleAvailabilityButton.Text = product.IsAvailable ? "Marcar no disponible" : "Marcar disponible";
-        toggleAvailabilityButton.Enabled = pendingOperation is null;
-    }
+        var isCreate = existing is null;
+        using var dialog = new SigerDialog(isCreate ? "Nuevo producto" : $"Editar — {existing!.Name}", 520, 520);
 
-    private void BindCategoryCombos(long? filterCategoryId, long? editorCategoryId)
-    {
-        categoryFilterCombo.Items.Clear();
-        categoryFilterCombo.Items.Add(new CategoryFilterItem(null, "Todas las categorías"));
-        int filterIdx = 0;
-
-        categoryCombo.Items.Clear();
-        int editorIdx = -1;
-
+        var catSelect = new SigerSelect { Dock = DockStyle.Top, AccessibleName = "Categoría" };
+        var catItems = new List<object>();
+        var catIdx = 0;
         for (var i = 0; i < loadedCategories.Count; i++)
         {
-            var c = loadedCategories[i];
-            categoryFilterCombo.Items.Add(new CategoryFilterItem(c.Id, c.Name));
-            if (filterCategoryId.HasValue && c.Id == filterCategoryId.Value) filterIdx = i + 1;
-
-            categoryCombo.Items.Add(new CategoryComboItem(c, c.IsActive ? c.Name : $"{c.Name} (Inactiva)"));
-            if (editorCategoryId.HasValue && c.Id == editorCategoryId.Value) editorIdx = i;
+            catItems.Add(new CategoryItem(loadedCategories[i], loadedCategories[i].Name));
+            if (existing is not null && loadedCategories[i].Id == existing.CategoryId) catIdx = i;
         }
+        catSelect.SetItems(catItems, catItems.Count > 0 ? catIdx : -1);
 
-        categoryFilterCombo.SelectedIndex = filterIdx;
-        if (editorIdx >= 0) categoryCombo.SelectedIndex = editorIdx;
-        else if (categoryCombo.Items.Count > 0) categoryCombo.SelectedIndex = 0;
+        var name = new SigerTextBox { MaxLength = 120, PlaceholderText = "Nombre del producto", Text = existing?.Name ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+        var price = new SigerNumberInput { DecimalPlaces = 2, Minimum = 0m, Maximum = 999999.99m, Increment = 25m, Value = existing?.Price ?? 0m, Dock = DockStyle.Top, AccessibleName = "Precio" };
+        var desc = new SigerTextBox { MaxLength = 300, PlaceholderText = "Descripción breve (opcional)", Text = existing?.Description ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+        var imageUrl = new SigerTextBox { MaxLength = 500, PlaceholderText = "URL de fotografía (opcional)", Text = existing?.ImageUrl ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+        var availableToggle = new SigerToggle("Disponible al crear", true) { Visible = isCreate, Margin = new Padding(0, 4, 0, 0) };
+
+        var stack = DesktopTheme.Stack();
+        stack.Dock = DockStyle.Top;
+        stack.BackColor = ThemeColors.Surface;
+
+        stack.Controls.Add(Field("Categoría", catSelect, 10));
+        stack.Controls.Add(Field("Nombre", name, 10));
+        stack.Controls.Add(Field("Precio (RD$)", price, 10));
+        stack.Controls.Add(Field("Descripción (opcional)", desc, 10));
+        stack.Controls.Add(Field("Fotografía (URL)", imageUrl, 10));
+        if (isCreate) stack.Controls.Add(availableToggle);
+
+        dialog.SetBody(stack);
+
+        var cancelBtn = new SigerButton("Cancelar", SigerButtonVariant.Secondary) { DialogResult = DialogResult.Cancel };
+        var saveBtn = new SigerButton(isCreate ? "Crear producto" : "Guardar cambios", SigerButtonVariant.Primary);
+        dialog.AddFooterButton(saveBtn);
+        dialog.AddFooterButton(cancelBtn);
+        dialog.CancelButton = cancelBtn;
+
+        saveBtn.Click += async (_, _) =>
+        {
+            if (catSelect.SelectedItem is not CategoryItem { Category: var cat })
+            {
+                dialog.Banner.ShowMessage("Selecciona una categoría válida.", SigerBannerTone.Error);
+                return;
+            }
+            saveBtn.Enabled = false;
+            saveBtn.IsLoading = true;
+            try
+            {
+                if (isCreate)
+                {
+                    await products.CreateAsync(new CreateProductRequestDto
+                    {
+                        CategoryId = cat.Id,
+                        Name = name.Text.Trim(),
+                        Description = string.IsNullOrWhiteSpace(desc.Text) ? null : desc.Text.Trim(),
+                        Price = price.Value,
+                        ImageUrl = string.IsNullOrWhiteSpace(imageUrl.Text) ? null : imageUrl.Text.Trim(),
+                        IsAvailable = availableToggle.Checked
+                    }, CancellationToken.None);
+                }
+                else
+                {
+                    await products.UpdateAsync(existing!.Id, new UpdateProductRequestDto
+                    {
+                        CategoryId = cat.Id,
+                        Name = name.Text.Trim(),
+                        Description = string.IsNullOrWhiteSpace(desc.Text) ? null : desc.Text.Trim(),
+                        Price = price.Value,
+                        ImageUrl = string.IsNullOrWhiteSpace(imageUrl.Text) ? null : imageUrl.Text.Trim(),
+                        Version = existing.Version
+                    }, CancellationToken.None);
+                }
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+            }
+            catch (ApiException ex)
+            {
+                dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error);
+                saveBtn.IsLoading = false;
+                saveBtn.Enabled = true;
+            }
+        };
+
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            await LoadProductsAsync(currentPage);
+            feedback.ShowMessage("Producto guardado correctamente.", SigerBannerTone.Success);
+        }
     }
 
-    private void BindGrid(long? preferredId)
+    private void UpdatePager()
     {
-        suppressSelectionChanged = true;
-        try
-        {
-            grid.Rows.Clear();
-            int selectedIndex = -1;
-            for (var i = 0; i < currentProducts.Count; i++)
-            {
-                var p = currentProducts[i];
-                var rowIndex = grid.Rows.Add(
-                    $"#{p.Id}",
-                    p.Name,
-                    p.CategoryName,
-                    p.Price.ToString("C2", CultureInfo.CurrentCulture),
-                    p.IsAvailable ? "Disponible" : "No disponible",
-                    p.Version.ToString(CultureInfo.InvariantCulture));
-                grid.Rows[rowIndex].Tag = p;
-                if (preferredId.HasValue && p.Id == preferredId.Value)
-                    selectedIndex = rowIndex;
-            }
-
-            if (selectedIndex >= 0)
-            {
-                grid.ClearSelection();
-                grid.Rows[selectedIndex].Selected = true;
-                grid.CurrentCell = grid.Rows[selectedIndex].Cells[0];
-            }
-        }
-        finally
-        {
-            suppressSelectionChanged = false;
-        }
-
-        pageStatusLabel.Text = $"Página {currentPage} de {totalPages} · {totalCount} productos";
+        pageStatusLabel.Text = initialized
+            ? $"Página {currentPage} de {totalPages}  ·  {totalCount} productos"
+            : "Cargando catálogo…";
         prevPageButton.Enabled = pendingOperation is null && currentPage > 1;
         nextPageButton.Enabled = pendingOperation is null && currentPage < totalPages;
     }
 
     private Control BuildToolbar()
     {
-        var bar = new FlowLayoutPanel
+        var bar = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
+            Height = 0,
+            ColumnCount = 2,
+            RowCount = 1,
             AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = ThemeColors.Canvas,
             Margin = new Padding(0, 0, 0, 12)
         };
-        categoryFilterCombo.AccessibleName = "Filtrar productos por categoría";
-        bar.Controls.Add(LabeledField("Categoría", categoryFilterCombo));
-        refreshButton.Margin = new Padding(4, 22, 10, 0);
-        newModeButton.Margin = new Padding(0, 22, 0, 0);
-        bar.Controls.Add(refreshButton);
-        bar.Controls.Add(newModeButton);
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var left = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Height = 0,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        searchInput.Margin = new Padding(0, 0, 10, 4);
+        categoryFilterSelect.Margin = new Padding(0, 0, 10, 4);
+        refreshButton.Margin = new Padding(0, 0, 8, 4);
+        left.Controls.Add(searchInput);
+        left.Controls.Add(categoryFilterSelect);
+        left.Controls.Add(refreshButton);
+
+        newButton.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+        bar.Controls.Add(left, 0, 0);
+        bar.Controls.Add(newButton, 1, 0);
         return bar;
     }
 
-    private Control BuildGridCard()
+    private Control BuildPager()
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
-
-        var heading = DesktopTheme.Label("1. Productos del catálogo", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
-
-        DesktopTheme.ConfigureGrid(grid, "Listado de productos", 195);
-
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", HeaderText = "ID", FillWeight = 10 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "Producto", FillWeight = 32 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Category", HeaderText = "Categoría", FillWeight = 22 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Price", HeaderText = "Precio (decimal)", FillWeight = 16 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Available", HeaderText = "Disponibilidad", FillWeight = 16 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Version", HeaderText = "Versión", FillWeight = 10 });
-
-        card.Controls.Add(grid);
-
-        var pagerBar = new FlowLayoutPanel
+        var bar = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top,
+            Dock = DockStyle.Bottom,
             AutoSize = true,
-            WrapContents = true,
+            BackColor = ThemeColors.Canvas,
             Margin = new Padding(0, 10, 0, 0)
         };
         prevPageButton.Margin = new Padding(0, 0, 8, 0);
         nextPageButton.Margin = new Padding(0, 0, 14, 0);
-        pageStatusLabel.Margin = new Padding(0, 10, 0, 0);
-        pagerBar.Controls.Add(prevPageButton);
-        pagerBar.Controls.Add(nextPageButton);
-        pagerBar.Controls.Add(pageStatusLabel);
-        card.Controls.Add(pagerBar);
-
-        return card;
+        pageStatusLabel.Margin = new Padding(0, 7, 0, 0);
+        bar.Controls.Add(prevPageButton);
+        bar.Controls.Add(nextPageButton);
+        bar.Controls.Add(pageStatusLabel);
+        return bar;
     }
 
-    private Control BuildEditorCard()
+    private static Control Field(string caption, Control input, int bottomMargin)
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        editorTitleLabel.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(editorTitleLabel);
-
-        var fields = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 10)
-        };
-        categoryCombo.AccessibleName = "Categoría del producto";
-        nameInput.AccessibleName = "Nombre del producto";
-        priceInput.AccessibleName = "Precio del producto";
-        descriptionInput.AccessibleName = "Descripción del producto";
-        imageUrlInput.AccessibleName = "URL de imagen del producto";
-
-        fields.Controls.Add(LabeledField("Categoría", categoryCombo));
-        fields.Controls.Add(LabeledField("Nombre", nameInput));
-        fields.Controls.Add(LabeledField("Precio (decimal)", priceInput));
-        fields.Controls.Add(LabeledField("Descripción (opcional)", descriptionInput));
-        fields.Controls.Add(LabeledField("URL imagen (opcional)", imageUrlInput));
-        availableCheck.ForeColor = DesktopTheme.Ink;
-        availableCheck.Margin = new Padding(4, 28, 8, 0);
-        fields.Controls.Add(availableCheck);
-
-        card.Controls.Add(fields);
-
-        var actions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = Padding.Empty
-        };
-        saveButton.Margin = new Padding(0, 0, 10, 0);
-        actions.Controls.Add(saveButton);
-        actions.Controls.Add(toggleAvailabilityButton);
-        card.Controls.Add(actions);
-
-        return card;
+        var p = DesktopTheme.Stack();
+        p.Dock = DockStyle.Top;
+        p.BackColor = ThemeColors.Surface;
+        p.Margin = new Padding(0, 0, 0, bottomMargin);
+        p.Controls.Add(new Label { Text = caption, Font = ThemeTypography.Small, ForeColor = ThemeColors.InkSoft, AutoSize = true, Margin = new Padding(0, 0, 0, 4) });
+        input.Dock = DockStyle.Top;
+        p.Controls.Add(input);
+        return p;
     }
-
-    private static Control LabeledField(string caption, Control input) =>
-        DesktopTheme.LabeledField(caption, input);
 
     private void SetBusy(bool busy)
     {
-        categoryFilterCombo.Enabled = refreshButton.Enabled = newModeButton.Enabled =
-            grid.Enabled = categoryCombo.Enabled = nameInput.Enabled = priceInput.Enabled =
-            descriptionInput.Enabled = imageUrlInput.Enabled = saveButton.Enabled = !busy;
-        availableCheck.Enabled = !busy && createMode;
-        toggleAvailabilityButton.Enabled = !busy && !createMode && selectedProduct is not null;
-        prevPageButton.Enabled = !busy && currentPage > 1;
-        nextPageButton.Enabled = !busy && currentPage < totalPages;
-        progress.Visible = busy;
+        searchInput.Enabled = categoryFilterSelect.Enabled = refreshButton.Enabled = newButton.Enabled = !busy;
+        refreshButton.IsLoading = busy && initialized;
+        // Mantener visibles las tarjetas actuales durante una actualización, pero bloquear sus acciones
+        // para impedir que el usuario ejecute acciones sobre datos en proceso de refresco.
+        foreach (var card in cardPool)
+            card.SetActionsEnabled(!busy);
+        UpdatePager();
         UseWaitCursor = busy;
     }
 
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
-
-    private sealed record CategoryFilterItem(long? CategoryId, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
-    private sealed record CategoryComboItem(CategoryDto Category, string Label)
-    {
-        public override string ToString() => Label;
-    }
+    private sealed record CategoryFilterItem(long? CategoryId, string Label) { public override string ToString() => Label; }
+    private sealed record CategoryItem(CategoryDto Category, string Label) { public override string ToString() => Label; }
 }

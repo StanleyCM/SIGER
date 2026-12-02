@@ -14,6 +14,11 @@ namespace SIGER.API.Controllers;
 [Authorize(Policy = ApiPolicies.AdministratorOnly)]
 public sealed class ReportsController(IReportService service) : ControllerBase
 {
+    [HttpGet("dashboard")]
+    [ProducesResponseType(typeof(DashboardSummaryDto), 200)]
+    public async Task<IActionResult> GetDashboard(int periodDays = 7, CancellationToken cancellationToken = default) =>
+        (await service.GetDashboardAsync(periodDays, cancellationToken)).ToHttp(this);
+
     // Both report routes use an inclusive start and an exclusive end.
     [HttpGet("sales")]
     [ProducesResponseType(typeof(SalesReportDto), 200)]

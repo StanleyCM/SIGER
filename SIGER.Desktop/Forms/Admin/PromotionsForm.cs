@@ -1,53 +1,39 @@
-using System.Globalization;
-using System.Windows.Forms.Automation;
 using SIGER.Application.DTOs.Products;
 using SIGER.Application.DTOs.Promotions;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Services;
 
 namespace SIGER.Desktop.Forms.Admin;
 
+/// <summary>
+/// Promociones del Catálogo: listado limpio + edición y productos asociados bajo demanda en modal.
+/// </summary>
 internal sealed class PromotionsForm : UserControl
 {
     private const int DefaultPageSize = 20;
-
     private readonly PromotionApiService promotions;
     private readonly ProductApiService products;
 
-    private readonly CheckBox onlyActiveCheck = new() { Text = "Solo vigentes/activas", AutoSize = true };
-    private readonly Button refreshButton = DesktopTheme.Button("&Actualizar promociones", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-    private readonly Button newModeButton = DesktopTheme.Button("&Nueva promoción", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button prevPageButton = DesktopTheme.Button("◀ Anterior", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button nextPageButton = DesktopTheme.Button("Siguiente ▶", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Label pageStatusLabel = DesktopTheme.Label("Página 1 de 1", DesktopTheme.Small, DesktopTheme.Muted);
+    private readonly SigerToggle onlyActiveToggle = new("Solo vigentes", false);
+    private readonly SigerButton refreshButton = new("&Actualizar", SigerButtonVariant.Secondary) { LeadingIcon = SigerIcon.Refresh, Height = 38, MinimumSize = new Size(118, 38) };
+    private readonly SigerButton editButton = new("Editar", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(86, 38), Enabled = false };
+    private readonly SigerButton productsButton = new("Productos", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(102, 38), Enabled = false };
+    private readonly SigerButton toggleButton = new("Desactivar", SigerButtonVariant.Secondary) { Height = 38, MinimumSize = new Size(106, 38), Enabled = false };
+    private readonly SigerButton newButton = new("Nueva promoción", SigerButtonVariant.Primary) { LeadingIcon = SigerIcon.Plus, Height = 38, MinimumSize = new Size(160, 38) };
 
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
-
-    private readonly DataGridView promotionsGrid = new();
-
-    private readonly Label editorTitleLabel = DesktopTheme.Label("Crear nueva promoción", DesktopTheme.Brand, DesktopTheme.Ink);
-    private readonly TextBox nameInput = new() { MaxLength = 120, Width = 220 };
-    private readonly NumericUpDown discountInput = new() { DecimalPlaces = 2, Minimum = 0.01m, Maximum = 100.00m, Value = 10.00m, Width = 100 };
-    private readonly DateTimePicker startDatePicker = new() { Format = DateTimePickerFormat.Short, Width = 120 };
-    private readonly DateTimePicker endDatePicker = new() { Format = DateTimePickerFormat.Short, Width = 120 };
-    private readonly TextBox descriptionInput = new() { MaxLength = 300, Width = 280 };
-    private readonly CheckBox activeOnCreateCheck = new() { Text = "Activa al crear", Checked = true, AutoSize = true };
-    private readonly Button saveButton = DesktopTheme.Button("&Guardar promoción", DesktopTheme.Olive, DesktopTheme.Ink, DesktopTheme.SoftOlive);
-    private readonly Button toggleActiveButton = DesktopTheme.Button("Activar / Desactivar", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
-
-    // Product associations for the selected promotion
-    private readonly DataGridView associatedProductsGrid = new();
-    private readonly ComboBox catalogProductsCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 290 };
-    private readonly Button addProductButton = DesktopTheme.Button("Asociar producto", DesktopTheme.SoftOlive, DesktopTheme.Ink, DesktopTheme.Olive);
-    private readonly Button removeProductButton = DesktopTheme.Button("Quitar producto asociado", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+    private readonly SigerBanner feedback = new();
+    private readonly DataGridView grid = new();
+    private readonly SigerSkeletonOverlay gridSkeleton = new(SigerSkeletonLayout.TableGrid, rowCount: 6);
+    private bool hasLoaded;
+    private readonly SigerButton prevPageButton = new("Anterior", SigerButtonVariant.Secondary) { ButtonSize = SigerButtonSize.Compact, MinimumSize = new Size(84, 32) };
+    private readonly SigerButton nextPageButton = new("Siguiente", SigerButtonVariant.Secondary) { ButtonSize = SigerButtonSize.Compact, MinimumSize = new Size(84, 32) };
+    private readonly Label pageStatusLabel = new() { Text = "Página 1 de 1", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true };
 
     private IReadOnlyList<PromotionDto> currentPromotions = [];
     private IReadOnlyList<ProductDto> catalogProducts = [];
     private PromotionDto? selectedPromotion;
-    private PromotionProductDto? selectedAssociatedProduct;
-    private bool createMode = true;
-    private string? uncertainCreateName;
     private int currentPage = 1;
     private int totalPages = 1;
     private int totalCount;
@@ -59,58 +45,50 @@ internal sealed class PromotionsForm : UserControl
         this.promotions = promotions;
         this.products = products;
 
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
-        startDatePicker.Value = DateTime.Now.Date;
-        endDatePicker.Value = DateTime.Now.Date.AddDays(7);
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildToolbar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Operación de promociones en curso"));
-        root.Controls.Add(BuildGridCard());
-        root.Controls.Add(BuildEditorCard());
+        root.Controls.Add(BuildToolbar(), 0, 0);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 1);
+
+        root.Controls.Add(BuildGridCard(), 0, 2);
         Controls.Add(root);
 
-        onlyActiveCheck.CheckedChanged += async (_, _) => await LoadPromotionsAsync(1, selectedPromotion?.Id);
-        refreshButton.Click += async (_, _) =>
-        {
-            uncertainCreateName = null;
-            await LoadPromotionsAsync(currentPage, selectedPromotion?.Id);
-        };
-        newModeButton.Click += (_, _) => EnterCreateMode();
-        prevPageButton.Click += async (_, _) =>
-        {
-            if (currentPage > 1) await LoadPromotionsAsync(currentPage - 1, null);
-        };
-        nextPageButton.Click += async (_, _) =>
-        {
-            if (currentPage < totalPages) await LoadPromotionsAsync(currentPage + 1, null);
-        };
-        saveButton.Click += async (_, _) => await SavePromotionAsync();
-        toggleActiveButton.Click += async (_, _) => await TogglePromotionActiveAsync();
-        addProductButton.Click += async (_, _) => await AssociateProductAsync();
-        removeProductButton.Click += async (_, _) => await DisassociateProductAsync();
+        onlyActiveToggle.CheckedChanged += async (_, _) => await LoadPromotionsAsync(1, null);
+        refreshButton.Click += async (_, _) => await LoadPromotionsAsync(currentPage, selectedPromotion?.Id);
+        newButton.Click += async (_, _) => await OpenPromotionDialogAsync(null);
+        editButton.Click += async (_, _) => { if (selectedPromotion is not null) await OpenPromotionDialogAsync(selectedPromotion); };
+        productsButton.Click += async (_, _) => { if (selectedPromotion is not null) await OpenProductsDialogAsync(selectedPromotion); };
+        toggleButton.Click += async (_, _) => await ToggleSelectedAsync();
+        prevPageButton.Click += async (_, _) => { if (currentPage > 1) await LoadPromotionsAsync(currentPage - 1, null); };
+        nextPageButton.Click += async (_, _) => { if (currentPage < totalPages) await LoadPromotionsAsync(currentPage + 1, null); };
 
-        promotionsGrid.SelectionChanged += (_, _) =>
+        grid.SelectionChanged += (_, _) =>
         {
             if (suppressSelectionChanged) return;
-            if (promotionsGrid.CurrentRow?.Tag is PromotionDto promo)
-                LoadPromotionIntoEditor(promo);
+            selectedPromotion = grid.CurrentRow?.Tag as PromotionDto;
+            UpdateButtons();
         };
-
-        associatedProductsGrid.SelectionChanged += (_, _) =>
-        {
-            selectedAssociatedProduct = associatedProductsGrid.CurrentRow?.Tag as PromotionProductDto;
-            removeProductButton.Enabled = pendingOperation is null && !createMode && selectedAssociatedProduct is not null;
-        };
-
-        EnterCreateMode();
+        grid.CellDoubleClick += async (_, _) => { if (selectedPromotion is not null) await OpenPromotionDialogAsync(selectedPromotion); };
     }
 
     protected override void Dispose(bool disposing)
@@ -128,21 +106,23 @@ internal sealed class PromotionsForm : UserControl
     private async Task LoadPromotionsAsync(int pageNumber, long? preferredId)
     {
         if (pendingOperation is not null) return;
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!hasLoaded && grid.Parent is { } host)
+            SigerSkeletonOverlay.ToggleOverlay(host, grid, gridSkeleton, true);
 
         try
         {
             if (catalogProducts.Count == 0)
             {
-                var prodPage = await products.GetPagedAsync(1, 200, null, cts.Token);
-                catalogProducts = prodPage.Items.OrderBy(p => p.Name).ToArray();
-                BindCatalogCombo();
+                var pPage = await products.GetPagedAsync(1, 200, null, cts.Token);
+                if (!cts.IsCancellationRequested && !IsDisposed)
+                    catalogProducts = pPage.Items.OrderBy(p => p.Name).ToArray();
             }
 
-            if (onlyActiveCheck.Checked)
+            if (onlyActiveToggle.Checked)
             {
                 var active = await promotions.GetActiveAsync(null, cts.Token);
                 if (cts.IsCancellationRequested || IsDisposed) return;
@@ -161,84 +141,21 @@ internal sealed class PromotionsForm : UserControl
                 totalCount = page.TotalCount;
             }
 
-            BindPromotionsGrid(preferredId);
+            hasLoaded = true;
+            if (grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+            BindGrid(preferredId);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && !hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+        }
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private async Task SavePromotionAsync()
-    {
-        if (pendingOperation is not null) return;
-        var trimmedName = nameInput.Text.Trim();
-        if (createMode && string.Equals(uncertainCreateName, trimmedName, StringComparison.OrdinalIgnoreCase))
-        {
-            ShowFeedback("El alta anterior de esta promoción quedó incierta por red. Pulsa «Actualizar promociones» antes de reintentar.", isError: true);
-            return;
-        }
-
-        var localStart = startDatePicker.Value.Date;
-        var localEnd = endDatePicker.Value.Date.AddDays(1).AddSeconds(-1);
-        var startDto = new DateTimeOffset(localStart, TimeZoneInfo.Local.GetUtcOffset(localStart));
-        var endDto = new DateTimeOffset(localEnd, TimeZoneInfo.Local.GetUtcOffset(localEnd));
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            PromotionDto saved = createMode
-                ? await promotions.CreateAsync(new CreatePromotionRequestDto
-                {
-                    Name = trimmedName,
-                    Description = descriptionInput.Text,
-                    DiscountPercentage = discountInput.Value,
-                    StartDate = startDto,
-                    EndDate = endDto,
-                    IsActive = activeOnCreateCheck.Checked
-                }, cts.Token)
-                : await promotions.UpdateAsync(selectedPromotion!.Id, new UpdatePromotionRequestDto
-                {
-                    Name = trimmedName,
-                    Description = descriptionInput.Text,
-                    DiscountPercentage = discountInput.Value,
-                    StartDate = startDto,
-                    EndDate = endDto
-                }, cts.Token);
-
-            uncertainCreateName = null;
-            var page = await promotions.GetPagedAsync(currentPage, DefaultPageSize, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentPromotions = page.Items.ToArray();
-            totalPages = Math.Max(1, page.TotalPages);
-            totalCount = page.TotalCount;
-            BindPromotionsGrid(saved.Id);
-            LoadPromotionIntoEditor(saved);
-            ShowFeedback($"Promoción #{saved.Id} ({saved.Name}, {saved.DiscountPercentage:0.##}%) guardada.", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (cts.IsCancellationRequested || IsDisposed) return;
-            if (createMode && error.StatusCode is null)
             {
-                uncertainCreateName = trimmedName;
-                ShowFeedback($"{error.Message} No se confirmó si la promoción fue creada. Pulsa «Actualizar promociones» antes de reintentar.", isError: true);
-                return;
+                if (!hasLoaded && grid.Parent is { } h) SigerSkeletonOverlay.ToggleOverlay(h, grid, gridSkeleton, false);
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
             }
-            ShowFeedback(error.Message, isError: true);
         }
         finally
         {
@@ -247,31 +164,179 @@ internal sealed class PromotionsForm : UserControl
         }
     }
 
-    private async Task TogglePromotionActiveAsync()
+    private async Task OpenPromotionDialogAsync(PromotionDto? existing)
     {
-        if (pendingOperation is not null || createMode || selectedPromotion is not { } current) return;
+        var isCreate = existing is null;
+        using var dialog = new SigerDialog(isCreate ? "Nueva promoción" : $"Editar — {existing!.Name}", 480, 440);
 
+        var name = new SigerTextBox { MaxLength = 120, PlaceholderText = "Nombre de la promoción", Text = existing?.Name ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+        var discount = new SigerNumberInput { DecimalPlaces = 2, Minimum = 0.01m, Maximum = 100m, Increment = 5m, Value = existing?.DiscountPercentage ?? 10m, Dock = DockStyle.Top, AccessibleName = "Descuento" };
+        var startPicker = new SigerDatePicker { Value = existing?.StartDate.ToLocalTime().Date ?? DateTime.Now.Date, Dock = DockStyle.Top, AccessibleName = "Fecha inicio" };
+        var endPicker = new SigerDatePicker { Value = existing?.EndDate.ToLocalTime().Date ?? DateTime.Now.Date.AddDays(7), Dock = DockStyle.Top, AccessibleName = "Fecha fin" };
+        var desc = new SigerTextBox { MaxLength = 300, PlaceholderText = "Descripción (opcional)", Text = existing?.Description ?? "", Height = 38, MinimumSize = new Size(100, 38) };
+        var activeToggle = new SigerToggle("Activa al crear", true) { Visible = isCreate, Margin = new Padding(0, 4, 0, 0) };
+
+        var stack = DesktopTheme.Stack();
+        stack.Dock = DockStyle.Top;
+        stack.BackColor = ThemeColors.Surface;
+        stack.Controls.Add(Field("Nombre", name, 10));
+        stack.Controls.Add(Field("Descuento (%)", discount, 10));
+        stack.Controls.Add(TwoCol(Field("Inicio", startPicker), Field("Fin", endPicker)));
+        stack.Controls.Add(Field("Descripción (opcional)", desc, 10));
+        if (isCreate) stack.Controls.Add(activeToggle);
+        dialog.SetBody(stack);
+
+        var cancelBtn = new SigerButton("Cancelar", SigerButtonVariant.Secondary) { DialogResult = DialogResult.Cancel };
+        var saveBtn = new SigerButton(isCreate ? "Crear promoción" : "Guardar cambios", SigerButtonVariant.Primary);
+        dialog.AddFooterButton(saveBtn);
+        dialog.AddFooterButton(cancelBtn);
+        dialog.CancelButton = cancelBtn;
+
+        saveBtn.Click += async (_, _) =>
+        {
+            saveBtn.Enabled = false;
+            saveBtn.IsLoading = true;
+            try
+            {
+                var startUtc = new DateTimeOffset(startPicker.Value.Date, DateTimeOffset.Now.Offset).ToUniversalTime();
+                var endUtc = new DateTimeOffset(endPicker.Value.Date.AddDays(1).AddSeconds(-1), DateTimeOffset.Now.Offset).ToUniversalTime();
+                if (isCreate)
+                {
+                    await promotions.CreateAsync(new CreatePromotionRequestDto
+                    {
+                        Name = name.Text.Trim(),
+                        Description = string.IsNullOrWhiteSpace(desc.Text) ? null : desc.Text.Trim(),
+                        DiscountPercentage = discount.Value,
+                        StartDate = startUtc,
+                        EndDate = endUtc,
+                        IsActive = activeToggle.Checked
+                    }, CancellationToken.None);
+                }
+                else
+                {
+                    await promotions.UpdateAsync(existing!.Id, new UpdatePromotionRequestDto
+                    {
+                        Name = name.Text.Trim(),
+                        Description = string.IsNullOrWhiteSpace(desc.Text) ? null : desc.Text.Trim(),
+                        DiscountPercentage = discount.Value,
+                        StartDate = startUtc,
+                        EndDate = endUtc
+                    }, CancellationToken.None);
+                }
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+            }
+            catch (ApiException ex)
+            {
+                dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error);
+                saveBtn.IsLoading = false;
+                saveBtn.Enabled = true;
+            }
+        };
+
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            await LoadPromotionsAsync(currentPage, existing?.Id);
+            feedback.ShowMessage("Promoción guardada correctamente.", SigerBannerTone.Success);
+        }
+    }
+
+    private async Task OpenProductsDialogAsync(PromotionDto promo)
+    {
+        using var dialog = new SigerDialog($"Productos en «{promo.Name}»", 520, 420);
+        var assocGrid = new DataGridView();
+        DesktopTheme.ConfigureGrid(assocGrid, "Productos asociados", 200);
+        assocGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Product", HeaderText = "Producto", FillWeight = 100 });
+
+        void RefreshAssoc(PromotionDto latest)
+        {
+            assocGrid.Rows.Clear();
+            foreach (var p in latest.Products)
+            {
+                var idx = assocGrid.Rows.Add(p.ProductName);
+                assocGrid.Rows[idx].Tag = p;
+            }
+        }
+        RefreshAssoc(promo);
+
+        var select = new SigerSelect { Width = 310, Height = 38, AccessibleName = "Producto a asociar" };
+        var prodItems = catalogProducts.Select(p => (object)new ProductItem(p, $"{p.Name} ({DesktopFormat.Money(p.Price)})")).ToList();
+        select.SetItems(prodItems, prodItems.Count > 0 ? 0 : -1);
+
+        var addBtn = new SigerButton("Asociar", SigerButtonVariant.Primary) { Height = 38, MinimumSize = new Size(92, 38) };
+        var removeBtn = new SigerButton("Quitar seleccionado", SigerButtonVariant.Danger) { Height = 36, MinimumSize = new Size(146, 36) };
+
+        addBtn.Click += async (_, _) =>
+        {
+            if (select.SelectedItem is not ProductItem chosen) return;
+            addBtn.Enabled = false;
+            try
+            {
+                await promotions.AddProductAsync(promo.Id, chosen.Product.Id, CancellationToken.None);
+                var updated = await promotions.GetByIdAsync(promo.Id, CancellationToken.None);
+                RefreshAssoc(updated);
+                dialog.Banner.ShowMessage($"«{chosen.Product.Name}» asociado.", SigerBannerTone.Success);
+            }
+            catch (ApiException ex) { dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error); }
+            finally { addBtn.Enabled = true; }
+        };
+
+        removeBtn.Click += async (_, _) =>
+        {
+            if (assocGrid.CurrentRow?.Tag is not PromotionProductDto chosen) return;
+            removeBtn.Enabled = false;
+            try
+            {
+                await promotions.RemoveProductAsync(promo.Id, chosen.ProductId, CancellationToken.None);
+                var updated = await promotions.GetByIdAsync(promo.Id, CancellationToken.None);
+                RefreshAssoc(updated);
+                dialog.Banner.ShowMessage($"«{chosen.ProductName}» quitado.", SigerBannerTone.Info);
+            }
+            catch (ApiException ex) { dialog.Banner.ShowMessage(ex.Message, SigerBannerTone.Error); }
+            finally { removeBtn.Enabled = true; }
+        };
+
+        var stack = DesktopTheme.Stack();
+        stack.Dock = DockStyle.Top;
+        stack.BackColor = ThemeColors.Surface;
+
+        var addRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, BackColor = ThemeColors.Surface, Margin = new Padding(0, 0, 0, 10) };
+        select.Margin = new Padding(0, 0, 8, 0);
+        addRow.Controls.Add(select);
+        addRow.Controls.Add(addBtn);
+        stack.Controls.Add(addRow);
+        stack.Controls.Add(assocGrid);
+        removeBtn.Margin = new Padding(0, 10, 0, 0);
+        stack.Controls.Add(removeBtn);
+
+        dialog.SetBody(stack);
+        var closeBtn = new SigerButton("Cerrar", SigerButtonVariant.Secondary) { DialogResult = DialogResult.OK };
+        dialog.AddFooterButton(closeBtn);
+        dialog.CancelButton = closeBtn;
+        dialog.ShowDialog(FindForm());
+
+        await LoadPromotionsAsync(currentPage, promo.Id);
+    }
+
+    private async Task ToggleSelectedAsync()
+    {
+        if (pendingOperation is not null || selectedPromotion is not { } current) return;
         using var cts = new CancellationTokenSource();
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
-
+        feedback.Clear();
         try
         {
             await promotions.SetActiveAsync(current.Id, !current.IsActive, cts.Token);
-            var refreshed = await promotions.GetByIdAsync(current.Id, cts.Token);
             if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentPromotions = currentPromotions.Select(p => p.Id == refreshed.Id ? refreshed : p).ToArray();
-            BindPromotionsGrid(refreshed.Id);
-            LoadPromotionIntoEditor(refreshed);
-            ShowFeedback($"Promoción #{refreshed.Id} {(refreshed.IsActive ? "activada" : "desactivada")}.", isError: false);
+            await LoadPromotionsAsync(currentPage, current.Id);
+            feedback.ShowMessage($"Promoción {(current.IsActive ? "desactivada" : "activada")}.", SigerBannerTone.Success);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
         }
         finally
         {
@@ -280,154 +345,24 @@ internal sealed class PromotionsForm : UserControl
         }
     }
 
-    private async Task AssociateProductAsync()
-    {
-        if (pendingOperation is not null || createMode || selectedPromotion is not { } current) return;
-        if (catalogProductsCombo.SelectedItem is not ProductComboItem { Product: var prod }) return;
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            await promotions.AddProductAsync(current.Id, prod.Id, cts.Token);
-            var refreshed = await promotions.GetByIdAsync(current.Id, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentPromotions = currentPromotions.Select(p => p.Id == refreshed.Id ? refreshed : p).ToArray();
-            BindPromotionsGrid(refreshed.Id);
-            LoadPromotionIntoEditor(refreshed);
-            ShowFeedback($"Producto «{prod.Name}» asociado a la Promoción #{refreshed.Id}.", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private async Task DisassociateProductAsync()
-    {
-        if (pendingOperation is not null || createMode || selectedPromotion is not { } current || selectedAssociatedProduct is not { } assoc) return;
-
-        using var cts = new CancellationTokenSource();
-        pendingOperation = cts;
-        SetBusy(true);
-        ShowFeedback("", isError: false);
-
-        try
-        {
-            await promotions.RemoveProductAsync(current.Id, assoc.ProductId, cts.Token);
-            var refreshed = await promotions.GetByIdAsync(current.Id, cts.Token);
-            if (cts.IsCancellationRequested || IsDisposed) return;
-
-            currentPromotions = currentPromotions.Select(p => p.Id == refreshed.Id ? refreshed : p).ToArray();
-            BindPromotionsGrid(refreshed.Id);
-            LoadPromotionIntoEditor(refreshed);
-            ShowFeedback($"Producto «{assoc.ProductName}» desasociado de la Promoción #{refreshed.Id}.", isError: false);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
-        {
-            if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
-        }
-        finally
-        {
-            pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
-        }
-    }
-
-    private void EnterCreateMode()
-    {
-        createMode = true;
-        selectedPromotion = null;
-        selectedAssociatedProduct = null;
-        editorTitleLabel.Text = "Crear nueva promoción";
-        nameInput.Clear();
-        discountInput.Value = 10.00m;
-        startDatePicker.Value = DateTime.Now.Date;
-        endDatePicker.Value = DateTime.Now.Date.AddDays(7);
-        descriptionInput.Clear();
-        activeOnCreateCheck.Checked = true;
-        activeOnCreateCheck.Enabled = pendingOperation is null;
-        toggleActiveButton.Enabled = false;
-        associatedProductsGrid.Rows.Clear();
-        addProductButton.Enabled = removeProductButton.Enabled = false;
-    }
-
-    private void LoadPromotionIntoEditor(PromotionDto promo)
-    {
-        createMode = false;
-        selectedPromotion = promo;
-        editorTitleLabel.Text = $"Editar Promoción #{promo.Id} ({promo.Name})";
-        nameInput.Text = promo.Name;
-        discountInput.Value = Math.Clamp(promo.DiscountPercentage, discountInput.Minimum, discountInput.Maximum);
-        startDatePicker.Value = promo.StartDate.ToLocalTime().Date;
-        endDatePicker.Value = promo.EndDate.ToLocalTime().Date;
-        descriptionInput.Text = promo.Description ?? "";
-        activeOnCreateCheck.Checked = promo.IsActive;
-        activeOnCreateCheck.Enabled = false;
-        toggleActiveButton.Text = promo.IsActive ? "Desactivar promoción" : "Activar promoción";
-        toggleActiveButton.Enabled = pendingOperation is null;
-
-        associatedProductsGrid.Rows.Clear();
-        foreach (var p in promo.Products)
-        {
-            var idx = associatedProductsGrid.Rows.Add($"#{p.ProductId}", p.ProductName);
-            associatedProductsGrid.Rows[idx].Tag = p;
-        }
-        selectedAssociatedProduct = associatedProductsGrid.CurrentRow?.Tag as PromotionProductDto;
-        addProductButton.Enabled = pendingOperation is null && catalogProductsCombo.Items.Count > 0;
-        removeProductButton.Enabled = pendingOperation is null && selectedAssociatedProduct is not null;
-    }
-
-    private void BindCatalogCombo()
-    {
-        catalogProductsCombo.Items.Clear();
-        foreach (var p in catalogProducts)
-            catalogProductsCombo.Items.Add(new ProductComboItem(p, $"[#{p.Id}] {p.Name} ({p.Price:C2})"));
-        if (catalogProductsCombo.Items.Count > 0)
-            catalogProductsCombo.SelectedIndex = 0;
-    }
-
-    private void BindPromotionsGrid(long? preferredId)
+    private void BindGrid(long? preferredId)
     {
         suppressSelectionChanged = true;
         try
         {
-            promotionsGrid.Rows.Clear();
-            int selectedIndex = -1;
+            grid.Rows.Clear();
+            var sel = -1;
             for (var i = 0; i < currentPromotions.Count; i++)
             {
                 var p = currentPromotions[i];
-                var rowIndex = promotionsGrid.Rows.Add(
-                    $"#{p.Id}",
-                    p.Name,
-                    $"{p.DiscountPercentage:0.##}%",
-                    $"{p.StartDate.ToLocalTime():d} - {p.EndDate.ToLocalTime():d}",
-                    p.IsActive ? "Activa" : "Inactiva",
-                    p.Products.Count.ToString(CultureInfo.InvariantCulture));
-                promotionsGrid.Rows[rowIndex].Tag = p;
-                if (preferredId.HasValue && p.Id == preferredId.Value)
-                    selectedIndex = rowIndex;
+                var period = $"{DesktopFormat.DateShort(DateOnly.FromDateTime(p.StartDate.ToLocalTime().Date))} – {DesktopFormat.DateShort(DateOnly.FromDateTime(p.EndDate.ToLocalTime().Date))}";
+                var idx = grid.Rows.Add(p.Name, $"{p.DiscountPercentage:0.##}%", period, $"{p.Products.Count}", p.IsActive ? "Activa" : "Inactiva");
+                grid.Rows[idx].Tag = p;
+                if (preferredId.HasValue && p.Id == preferredId.Value) sel = idx;
             }
-
-            if (selectedIndex >= 0)
-            {
-                promotionsGrid.ClearSelection();
-                promotionsGrid.Rows[selectedIndex].Selected = true;
-                promotionsGrid.CurrentCell = promotionsGrid.Rows[selectedIndex].Cells[0];
-            }
+            if (sel >= 0) { grid.Rows[sel].Selected = true; selectedPromotion = currentPromotions[sel]; }
+            else if (currentPromotions.Count > 0) { grid.Rows[0].Selected = true; selectedPromotion = currentPromotions[0]; }
+            else selectedPromotion = null;
         }
         finally
         {
@@ -435,173 +370,107 @@ internal sealed class PromotionsForm : UserControl
         }
 
         pageStatusLabel.Text = $"Página {currentPage} de {totalPages} · {totalCount} promociones";
-        prevPageButton.Enabled = pendingOperation is null && !onlyActiveCheck.Checked && currentPage > 1;
-        nextPageButton.Enabled = pendingOperation is null && !onlyActiveCheck.Checked && currentPage < totalPages;
+        prevPageButton.Enabled = pendingOperation is null && currentPage > 1;
+        nextPageButton.Enabled = pendingOperation is null && currentPage < totalPages;
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        var has = selectedPromotion is not null && pendingOperation is null;
+        editButton.Enabled = productsButton.Enabled = toggleButton.Enabled = has;
+        if (selectedPromotion is not null)
+            toggleButton.Text = selectedPromotion.IsActive ? "Desactivar" : "Activar";
     }
 
     private Control BuildToolbar()
     {
-        var bar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
-            Margin = new Padding(0, 0, 0, 12)
-        };
-        onlyActiveCheck.ForeColor = DesktopTheme.Ink;
-        onlyActiveCheck.Margin = new Padding(0, 10, 14, 0);
-        refreshButton.Margin = new Padding(0, 0, 10, 0);
-        bar.Controls.Add(onlyActiveCheck);
-        bar.Controls.Add(refreshButton);
-        bar.Controls.Add(newModeButton);
+        var bar = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Canvas, Margin = new Padding(0, 0, 0, 12) };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var left = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = ThemeColors.Canvas };
+        onlyActiveToggle.Margin = new Padding(0, 2, 12, 0);
+        left.Controls.Add(onlyActiveToggle);
+        left.Controls.Add(refreshButton);
+
+        var right = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = ThemeColors.Canvas };
+        editButton.Margin = new Padding(0, 0, 6, 0);
+        productsButton.Margin = new Padding(0, 0, 6, 0);
+        toggleButton.Margin = new Padding(0, 0, 6, 0);
+        right.Controls.Add(editButton);
+        right.Controls.Add(productsButton);
+        right.Controls.Add(toggleButton);
+        right.Controls.Add(newButton);
+
+        bar.Controls.Add(left, 0, 0);
+        bar.Controls.Add(right, 1, 0);
         return bar;
     }
 
     private Control BuildGridCard()
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
+        var card = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(16, 14, 16, 14) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var heading = DesktopTheme.Label("1. Promociones registradas (catálogo informativo; no descuenta órdenes automáticamente)", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
+        DesktopTheme.ConfigureFillGrid(grid, "Promociones");
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "Promoción", FillWeight = 32 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Discount", HeaderText = "Descuento", FillWeight = 14 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Period", HeaderText = "Vigencia", FillWeight = 28 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Count", HeaderText = "Productos", FillWeight = 12 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 14 });
+        layout.Controls.Add(grid, 0, 0);
 
-        ConfigureGrid(promotionsGrid, "Listado de promociones", 180);
-        promotionsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Id", HeaderText = "ID", FillWeight = 10 });
-        promotionsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "Nombre", FillWeight = 28 });
-        promotionsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Discount", HeaderText = "Descuento", FillWeight = 14 });
-        promotionsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Dates", HeaderText = "Vigencia", FillWeight = 24 });
-        promotionsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Estado", FillWeight = 14 });
-        promotionsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Products", HeaderText = "Productos", FillWeight = 12 });
-        card.Controls.Add(promotionsGrid);
+        var pager = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Surface, Margin = new Padding(0, 12, 0, 0) };
+        pager.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pager.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        pageStatusLabel.Anchor = AnchorStyles.Left;
 
-        var pagerBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 10, 0, 0)
-        };
-        prevPageButton.Margin = new Padding(0, 0, 8, 0);
-        nextPageButton.Margin = new Padding(0, 0, 14, 0);
-        pageStatusLabel.Margin = new Padding(0, 10, 0, 0);
-        pagerBar.Controls.Add(prevPageButton);
-        pagerBar.Controls.Add(nextPageButton);
-        pagerBar.Controls.Add(pageStatusLabel);
-        card.Controls.Add(pagerBar);
+        var nav = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = ThemeColors.Surface };
+        prevPageButton.Margin = new Padding(0, 0, 6, 0);
+        nav.Controls.Add(prevPageButton);
+        nav.Controls.Add(nextPageButton);
+        pager.Controls.Add(pageStatusLabel, 0, 0);
+        pager.Controls.Add(nav, 1, 0);
+        layout.Controls.Add(pager, 0, 1);
 
+        card.Controls.Add(layout);
         return card;
     }
 
-    private Control BuildEditorCard()
+    private static Control TwoCol(Control left, Control right)
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
-
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        editorTitleLabel.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(editorTitleLabel);
-
-        var fields = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 10)
-        };
-        nameInput.AccessibleName = "Nombre de la promoción";
-        discountInput.AccessibleName = "Porcentaje de descuento";
-        startDatePicker.AccessibleName = "Fecha inicial de vigencia";
-        endDatePicker.AccessibleName = "Fecha final de vigencia";
-        descriptionInput.AccessibleName = "Descripción de la promoción";
-
-        fields.Controls.Add(LabeledField("Nombre", nameInput));
-        fields.Controls.Add(LabeledField("% Descuento", discountInput));
-        fields.Controls.Add(LabeledField("Inicio vigencia", startDatePicker));
-        fields.Controls.Add(LabeledField("Fin vigencia", endDatePicker));
-        fields.Controls.Add(LabeledField("Descripción (opcional)", descriptionInput));
-        activeOnCreateCheck.ForeColor = DesktopTheme.Ink;
-        activeOnCreateCheck.Margin = new Padding(4, 28, 8, 0);
-        fields.Controls.Add(activeOnCreateCheck);
-        card.Controls.Add(fields);
-
-        var actions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 14)
-        };
-        saveButton.Margin = new Padding(0, 0, 10, 0);
-        actions.Controls.Add(saveButton);
-        actions.Controls.Add(toggleActiveButton);
-        card.Controls.Add(actions);
-
-        var assocHeading = DesktopTheme.Label("2. Productos asociados a la promoción seleccionada", DesktopTheme.Strong, DesktopTheme.Ink);
-        assocHeading.Margin = new Padding(0, 0, 0, 8);
-        card.Controls.Add(assocHeading);
-
-        ConfigureGrid(associatedProductsGrid, "Productos asociados a la promoción", 125);
-        associatedProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductId", HeaderText = "ID Producto", FillWeight = 20 });
-        associatedProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductName", HeaderText = "Producto asociado", FillWeight = 80 });
-        card.Controls.Add(associatedProductsGrid);
-
-        var assocBar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 10, 0, 0)
-        };
-        catalogProductsCombo.AccessibleName = "Seleccionar producto para asociar a la promoción";
-        assocBar.Controls.Add(LabeledField("Producto del catálogo", catalogProductsCombo));
-        addProductButton.Margin = new Padding(0, 22, 8, 0);
-        removeProductButton.Margin = new Padding(0, 22, 0, 0);
-        assocBar.Controls.Add(addProductButton);
-        assocBar.Controls.Add(removeProductButton);
-        card.Controls.Add(assocBar);
-
-        return card;
+        var row = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = ThemeColors.Surface, Margin = new Padding(0, 0, 0, 10) };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        left.Dock = DockStyle.Fill; left.Margin = new Padding(0, 0, 6, 0);
+        right.Dock = DockStyle.Fill; right.Margin = new Padding(6, 0, 0, 0);
+        row.Controls.Add(left, 0, 0);
+        row.Controls.Add(right, 1, 0);
+        return row;
     }
 
-    private static void ConfigureGrid(DataGridView grid, string accessibleName, int height) =>
-        DesktopTheme.ConfigureGrid(grid, accessibleName, height);
-
-    private static Control LabeledField(string caption, Control input) =>
-        DesktopTheme.LabeledField(caption, input);
+    private static Control Field(string caption, Control input, int bottomMargin = 0)
+    {
+        var p = DesktopTheme.Stack();
+        p.Dock = DockStyle.Top;
+        p.BackColor = ThemeColors.Surface;
+        p.Margin = new Padding(0, 0, 0, bottomMargin);
+        p.Controls.Add(new Label { Text = caption, Font = ThemeTypography.Small, ForeColor = ThemeColors.InkSoft, AutoSize = true, Margin = new Padding(0, 0, 0, 4) });
+        input.Dock = DockStyle.Top;
+        p.Controls.Add(input);
+        return p;
+    }
 
     private void SetBusy(bool busy)
     {
-        onlyActiveCheck.Enabled = refreshButton.Enabled = newModeButton.Enabled =
-            promotionsGrid.Enabled = associatedProductsGrid.Enabled =
-            nameInput.Enabled = discountInput.Enabled = startDatePicker.Enabled =
-            endDatePicker.Enabled = descriptionInput.Enabled = catalogProductsCombo.Enabled =
-            saveButton.Enabled = !busy;
-        activeOnCreateCheck.Enabled = !busy && createMode;
-        toggleActiveButton.Enabled = !busy && !createMode && selectedPromotion is not null;
-        addProductButton.Enabled = !busy && !createMode && selectedPromotion is not null && catalogProductsCombo.Items.Count > 0;
-        removeProductButton.Enabled = !busy && !createMode && selectedAssociatedProduct is not null;
-        prevPageButton.Enabled = !busy && !onlyActiveCheck.Checked && currentPage > 1;
-        nextPageButton.Enabled = !busy && !onlyActiveCheck.Checked && currentPage < totalPages;
-        progress.Visible = busy;
+        onlyActiveToggle.Enabled = refreshButton.Enabled = newButton.Enabled = grid.Enabled = !busy;
+        UpdateButtons();
         UseWaitCursor = busy;
     }
 
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
-
-    private sealed record ProductComboItem(ProductDto Product, string Label)
-    {
-        public override string ToString() => Label;
-    }
+    private sealed record ProductItem(ProductDto Product, string Label) { public override string ToString() => Label; }
 }

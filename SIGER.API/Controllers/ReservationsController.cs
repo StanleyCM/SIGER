@@ -20,10 +20,11 @@ public sealed class ReservationsController(IReservationService service) : Contro
     public async Task<IActionResult> GetPaged([Range(1, int.MaxValue)] int pageNumber = 1, [Range(1, 200)] int pageSize = 20,
         long? userId = null, long? tableId = null,
         [EnumDataType(typeof(SIGER.Domain.Enums.ReservationStatus))] SIGER.Domain.Enums.ReservationStatus? status = null,
-        CancellationToken cancellationToken = default)
+        DateTimeOffset? startDate = null, CancellationToken cancellationToken = default)
     {
         if (User.IsInRole(SigerClaims.Client)) userId = User.GetLocalUserId();
-        return (await service.GetPagedAsync(pageNumber, pageSize, userId, tableId, status, cancellationToken)).ToHttp(this);
+        return (await service.GetPagedAsync(pageNumber, pageSize, userId, tableId, status, cancellationToken,
+            startDate?.ToUniversalTime())).ToHttp(this);
     }
 
     [HttpGet("{id:long}")]

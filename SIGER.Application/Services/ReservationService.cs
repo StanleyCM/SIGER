@@ -72,10 +72,11 @@ public class ReservationService : IReservationService
         return reservation is null ? Result<ReservationDto>.Failure("Reservation not found.") : Result<ReservationDto>.Success(Map(reservation));
     }
 
-    public async Task<Result<PaginatedResult<ReservationDto>>> GetPagedAsync(int pageNumber, int pageSize, long? userId = null, long? tableId = null, ReservationStatus? status = null, CancellationToken cancellationToken = default)
+    public async Task<Result<PaginatedResult<ReservationDto>>> GetPagedAsync(int pageNumber, int pageSize, long? userId = null,
+        long? tableId = null, ReservationStatus? status = null, CancellationToken cancellationToken = default, DateTimeOffset? startDate = null)
     {
         if (pageNumber < 1 || pageSize < 1 || pageSize > 200 || ((long)pageNumber - 1) * pageSize > int.MaxValue) return Result<PaginatedResult<ReservationDto>>.Failure("Page number and size must be positive, size at most 200, and offset within the supported range.");
-        var page = await _reservationRepository.GetPagedAsync(pageNumber, pageSize, userId, tableId, status, cancellationToken);
+        var page = await _reservationRepository.GetPagedAsync(pageNumber, pageSize, userId, tableId, status, cancellationToken, startDate);
         return Result<PaginatedResult<ReservationDto>>.Success(new(page.Items.Select(Map), page.TotalCount, page.PageNumber, page.PageSize));
     }
 

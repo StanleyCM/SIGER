@@ -1,52 +1,66 @@
 using System.Globalization;
-using System.Windows.Forms.Automation;
-using SIGER.Application.DTOs.Reports;
 using SIGER.Desktop.Controls;
+using SIGER.Desktop.DesignSystem;
+using SIGER.Desktop.Helpers;
 using SIGER.Desktop.Services;
 
 namespace SIGER.Desktop.Forms.Admin;
 
+/// <summary>
+/// Reportes financieros simplificados: rango de fechas, 2 KPIs en RD$ y tabla de productos más vendidos.
+/// </summary>
 internal sealed class ReportsForm : UserControl
 {
     private readonly ReportApiService reports;
 
-    private readonly DateTimePicker startDatePicker = new() { Format = DateTimePickerFormat.Short, Width = 125 };
-    private readonly DateTimePicker endDatePicker = new() { Format = DateTimePickerFormat.Short, Width = 125 };
-    private readonly NumericUpDown limitInput = new() { Minimum = 1, Maximum = 200, Value = 10, Width = 80 };
-    private readonly Button queryButton = DesktopTheme.Button("&Consultar reportes", DesktopTheme.Sidebar, DesktopTheme.Cream, DesktopTheme.SidebarHover);
+    private readonly SigerDatePicker startDatePicker = new() { Width = 142, AccessibleName = "Fecha inicial" };
+    private readonly SigerDatePicker endDatePicker = new() { Width = 142, AccessibleName = "Fecha final" };
+    private readonly SigerNumberInput limitInput = new() { Minimum = 1, Maximum = 100, Value = 10, Width = 112, AccessibleName = "Límite de productos" };
+    private readonly SigerButton queryButton = new("&Consultar", SigerButtonVariant.Primary) { Height = 38, MinimumSize = new Size(112, 38) };
 
-    private readonly Label feedback = DesktopTheme.Label("", DesktopTheme.Small, DesktopTheme.Error);
-    private readonly ProgressBar progress = new() { Style = ProgressBarStyle.Marquee, Visible = false, Height = 5, Dock = DockStyle.Fill };
-
-    private readonly Label salesSummaryLabel = DesktopTheme.Label("Selecciona un rango de fechas y pulsa «Consultar reportes».", DesktopTheme.BrandSubtitle, DesktopTheme.Ink);
-    private readonly Label dateSemanticsNoteLabel = DesktopTheme.Label(
-        "El período corresponde a la fecha del pago completado, en hora de Santo Domingo.",
-        DesktopTheme.Small,
-        DesktopTheme.Muted);
+    private readonly SigerBanner feedback = new();
+    private readonly SigerKpiCard revenueCard = new("Ingresos del período", icon: SigerIcon.Payments);
+    private readonly SigerKpiCard ordersCard = new("Pagos completados", icon: SigerIcon.Orders);
     private readonly DataGridView topProductsGrid = new();
-
+    private readonly SigerSkeletonOverlay gridSkeleton = new(SigerSkeletonLayout.TableGrid, rowCount: 6);
+    private bool hasLoaded;
     private CancellationTokenSource? pendingOperation;
 
     internal ReportsForm(ReportApiService reports)
     {
         this.reports = reports;
-        Dock = DockStyle.Top;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        BackColor = DesktopTheme.Cream;
-        Font = DesktopTheme.Body;
+        Dock = DockStyle.Fill;
+        BackColor = ThemeColors.Canvas;
+        Font = ThemeTypography.Body;
         Margin = Padding.Empty;
+        DoubleBuffered = true;
 
         var today = ReportApiService.RestaurantDate(DateTimeOffset.UtcNow);
         startDatePicker.Value = today.AddDays(-7).ToDateTime(TimeOnly.MinValue);
         endDatePicker.Value = today.ToDateTime(TimeOnly.MinValue);
 
-        var root = Stack();
-        root.Dock = DockStyle.Top;
-        root.Controls.Add(BuildFilterBar());
-        root.Controls.Add(DesktopTheme.FeedbackBar(feedback, progress, "Consulta de reportes en curso"));
-        root.Controls.Add(BuildSummaryCard());
-        root.Controls.Add(BuildTopProductsCard());
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = ThemeColors.Canvas,
+            Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        root.Controls.Add(BuildToolbar(), 0, 0);
+
+        feedback.Dock = DockStyle.Top;
+        feedback.Margin = new Padding(0, 0, 0, 10);
+        root.Controls.Add(feedback, 0, 1);
+
+        root.Controls.Add(BuildKpiRow(), 0, 2);
+        root.Controls.Add(BuildTopProductsCard(), 0, 3);
         Controls.Add(root);
 
         queryButton.Click += async (_, _) => await RunReportQueryAsync();
@@ -70,39 +84,58 @@ internal sealed class ReportsForm : UserControl
         var localEnd = DateOnly.FromDateTime(endDatePicker.Value);
         if (localEnd < localStart)
         {
-            ShowFeedback("La fecha final no puede ser anterior a la fecha inicial.", isError: true);
+            feedback.ShowMessage("La fecha final no puede ser anterior a la inicial.", SigerBannerTone.Error);
             return;
         }
 
         var (startDto, endDto) = ReportApiService.RestaurantDateRange(localStart, localEnd);
-        var limit = (int)limitInput.Value;
-
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
         SetBusy(true);
-        ShowFeedback("", isError: false);
+        feedback.Clear();
+        if (!hasLoaded)
+        {
+            revenueCard.SetLoading(true);
+            ordersCard.SetLoading(true);
+            if (topProductsGrid.Parent is { } host)
+                SigerSkeletonOverlay.ToggleOverlay(host, topProductsGrid, gridSkeleton, true);
+        }
 
         try
         {
-            var sales = await reports.GetSalesReportAsync(startDto, endDto, cts.Token, limit);
-            var topProducts = sales.TopSellingProducts;
-
+            var sales = await reports.GetSalesReportAsync(startDto, endDto, cts.Token, (int)limitInput.Value);
             if (cts.IsCancellationRequested || IsDisposed) return;
 
-            salesSummaryLabel.Text =
-                $"Período {localStart:d} al {localEnd:d}   |   " +
-                $"Pagos completados: {sales.TotalOrders}   |   " +
-                $"Ingresos totales: {sales.TotalRevenue:C2}";
+            hasLoaded = true;
+            if (topProductsGrid.Parent is { } host)
+                SigerSkeletonOverlay.ToggleOverlay(host, topProductsGrid, gridSkeleton, false);
 
-            BindTopProducts(topProducts);
-            if (sales.TotalOrders == 0 && topProducts.Count == 0)
-                ShowFeedback("No se encontraron órdenes pagadas en el rango de fechas seleccionado.", isError: false);
+            var rangeText = $"{DesktopFormat.DateShort(localStart)} – {DesktopFormat.DateShort(localEnd)}";
+            revenueCard.SetData(DesktopFormat.Money(sales.TotalRevenue), rangeText, ThemeColors.Olive);
+            ordersCard.SetData(sales.TotalOrders.ToString(CultureInfo.InvariantCulture), "Pagos confirmados en el período");
+
+            topProductsGrid.Rows.Clear();
+            var rank = 1;
+            foreach (var p in sales.TopSellingProducts)
+            {
+                topProductsGrid.Rows.Add(
+                    rank++,
+                    p.ProductName,
+                    p.QuantitySold.ToString(CultureInfo.InvariantCulture),
+                    DesktopFormat.Money(p.Revenue));
+            }
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-        catch (ApiException error)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!IsDisposed && !hasLoaded) HideInitialSkeletons();
+        }
+        catch (ApiException ex)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-                ShowFeedback(error.Message, isError: true);
+            {
+                if (!hasLoaded) HideInitialSkeletons();
+                feedback.ShowMessage(ex.Message, SigerBannerTone.Error);
+            }
         }
         finally
         {
@@ -111,98 +144,85 @@ internal sealed class ReportsForm : UserControl
         }
     }
 
-    private void BindTopProducts(IReadOnlyCollection<TopSellingProductDto> items)
+    private void HideInitialSkeletons()
     {
-        topProductsGrid.Rows.Clear();
-        int rank = 1;
-        foreach (var item in items)
-        {
-            topProductsGrid.Rows.Add(
-                rank.ToString(CultureInfo.InvariantCulture),
-                $"#{item.ProductId}",
-                item.ProductName,
-                item.QuantitySold.ToString(CultureInfo.InvariantCulture),
-                item.Revenue.ToString("C2", CultureInfo.CurrentCulture));
-            rank++;
-        }
+        revenueCard.SetLoading(false);
+        ordersCard.SetLoading(false);
+        if (topProductsGrid.Parent is { } host)
+            SigerSkeletonOverlay.ToggleOverlay(host, topProductsGrid, gridSkeleton, false);
     }
 
-    private Control BuildFilterBar()
+    private Control BuildToolbar()
     {
         var bar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             WrapContents = true,
-            BackColor = DesktopTheme.Paper,
-            Padding = new Padding(20, 14, 20, 14),
+            BackColor = ThemeColors.Canvas,
             Margin = new Padding(0, 0, 0, 12)
         };
-        startDatePicker.AccessibleName = "Fecha inicial del reporte";
-        endDatePicker.AccessibleName = "Fecha final del reporte";
-        limitInput.AccessibleName = "Límite de productos más vendidos";
-
-        bar.Controls.Add(LabeledField("Desde", startDatePicker));
-        bar.Controls.Add(LabeledField("Hasta", endDatePicker));
-        bar.Controls.Add(LabeledField("Top productos", limitInput));
-        queryButton.Margin = new Padding(4, 22, 0, 0);
+        bar.Controls.Add(new Label { Text = "Desde", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true, Margin = new Padding(0, 10, 6, 0) });
+        startDatePicker.Margin = new Padding(0, 0, 14, 4);
+        bar.Controls.Add(startDatePicker);
+        bar.Controls.Add(new Label { Text = "Hasta", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true, Margin = new Padding(0, 10, 6, 0) });
+        endDatePicker.Margin = new Padding(0, 0, 14, 4);
+        bar.Controls.Add(endDatePicker);
+        bar.Controls.Add(new Label { Text = "Top", Font = ThemeTypography.Small, ForeColor = ThemeColors.Muted, AutoSize = true, Margin = new Padding(0, 10, 6, 0) });
+        limitInput.Margin = new Padding(0, 0, 14, 4);
+        bar.Controls.Add(limitInput);
         bar.Controls.Add(queryButton);
         return bar;
     }
 
-    private Control BuildSummaryCard()
+    private Control BuildKpiRow()
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = new Padding(0, 0, 0, 16);
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = ThemeColors.Canvas,
+            Margin = new Padding(0, 0, 0, 14)
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
-        card.Controls.Add(new Panel { Size = new Size(34, 3), BackColor = DesktopTheme.Olive, Margin = new Padding(0, 0, 0, 10) });
-        salesSummaryLabel.Margin = new Padding(0, 0, 0, 8);
-        dateSemanticsNoteLabel.MaximumSize = new Size(880, 0);
-        card.Controls.Add(salesSummaryLabel);
-        card.Controls.Add(dateSemanticsNoteLabel);
-        return card;
+        revenueCard.Dock = DockStyle.Fill; revenueCard.Margin = new Padding(0, 0, 12, 0);
+        ordersCard.Dock = DockStyle.Fill; ordersCard.Margin = Padding.Empty;
+        row.Controls.Add(revenueCard, 0, 0);
+        row.Controls.Add(ordersCard, 1, 0);
+        return row;
     }
 
     private Control BuildTopProductsCard()
     {
-        var card = Stack();
-        card.Dock = DockStyle.Top;
-        card.BackColor = DesktopTheme.Paper;
-        card.Padding = new Padding(20);
-        card.Margin = Padding.Empty;
+        var card = new SigerCard { Dock = DockStyle.Fill, CornerRadius = ThemeMetrics.RadiusMd, Padding = new Padding(18, 16, 18, 16) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var heading = DesktopTheme.Label("Productos más vendidos en el período", DesktopTheme.Strong, DesktopTheme.Ink);
-        heading.Margin = new Padding(0, 0, 0, 10);
-        card.Controls.Add(heading);
+        layout.Controls.Add(new Label { Text = "Productos más vendidos", Font = ThemeTypography.Strong, ForeColor = ThemeColors.Ink, AutoSize = true, Margin = new Padding(0, 0, 0, 10) }, 0, 0);
 
-        DesktopTheme.ConfigureGrid(topProductsGrid, "Tabla de productos más vendidos", 250);
-
+        DesktopTheme.ConfigureFillGrid(topProductsGrid, "Productos más vendidos");
         topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Rank", HeaderText = "#", FillWeight = 10 });
-        topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductId", HeaderText = "ID Producto", FillWeight = 16 });
-        topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ProductName", HeaderText = "Producto", FillWeight = 38 });
-        topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "QuantitySold", HeaderText = "Unidades vendidas", FillWeight = 18 });
-        topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Revenue", HeaderText = "Ingresos generados", FillWeight = 20 });
-
-        card.Controls.Add(topProductsGrid);
+        topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Product", HeaderText = "Producto", FillWeight = 50 });
+        topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Qty", HeaderText = "Unidades", FillWeight = 18 });
+        topProductsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Revenue", HeaderText = "Total vendido", FillWeight = 22 });
+        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = ThemeColors.Surface, Margin = Padding.Empty };
+        gridHost.Controls.Add(topProductsGrid);
+        layout.Controls.Add(gridHost, 0, 1);
+        card.Controls.Add(layout);
         return card;
     }
 
-    private static Control LabeledField(string caption, Control input) =>
-        DesktopTheme.LabeledField(caption, input);
-
     private void SetBusy(bool busy)
     {
-        startDatePicker.Enabled = endDatePicker.Enabled = limitInput.Enabled =
-            queryButton.Enabled = topProductsGrid.Enabled = !busy;
-        progress.Visible = busy;
+        startDatePicker.Enabled = endDatePicker.Enabled = limitInput.Enabled = queryButton.Enabled = !busy;
+        queryButton.IsLoading = busy;
         UseWaitCursor = busy;
     }
-
-    private void ShowFeedback(string message, bool isError) =>
-        DesktopTheme.ShowFeedback(feedback, message, isError);
-
-    private static TableLayoutPanel Stack() => DesktopTheme.Stack();
 }
