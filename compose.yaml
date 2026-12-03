@@ -43,6 +43,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    environment:
+      SIGER_HTTPS_PORT: "${SIGER_HTTPS_PORT:-8443}"
     ports:
       - "127.0.0.1:${SIGER_HTTPS_PORT:-8443}:8443"
     secrets:

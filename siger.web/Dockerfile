@@ -10,6 +10,7 @@ COPY public/ ./public/
 RUN VITE_API_BASE_URL=/ npm run build -- --mode container
 
 FROM nginxinc/nginx-unprivileged:1.30-alpine AS runtime
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+ENV SIGER_HTTPS_PORT=8443 NGINX_ENVSUBST_FILTER="^SIGER_HTTPS_PORT$"
+COPY nginx.conf /etc/nginx/templates/default.conf.template
 COPY --from=build /web/dist/ /usr/share/nginx/html/
 EXPOSE 8443
