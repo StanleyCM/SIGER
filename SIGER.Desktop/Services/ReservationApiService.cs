@@ -149,6 +149,20 @@ internal sealed class ReservationApiService(ApiClient api)
             cancellationToken: cancellationToken);
     }
 
+    internal static string? TranslateReceptionConflict(string? detail) => detail switch
+    {
+        "The reservation cannot be received more than 30 minutes in advance." =>
+            $"Todavía es temprano. Puedes recibir al cliente y activar la preorden desde {ReservationService.MaxEarlyArrivalMinutes} minutos antes de la reserva.",
+        "The reservation arrival window has expired." =>
+            "El plazo para recibir al cliente ya venció. Revisa la fecha y hora de la reserva.",
+        "The selected table is not available." => "La mesa asignada está ocupada. Revisa su disponibilidad antes de recibir al cliente.",
+        "The table already has an overlapping reservation." => "La mesa asignada tiene otra reserva en ese horario.",
+        "Table is out of service." => "La mesa asignada está fuera de servicio.",
+        "The preorder has already been activated." => "La preorden ya se activó. Actualiza para ver la orden vinculada.",
+        "The reservation has already been received." => "El cliente ya fue recibido. Actualiza para ver el estado de la reserva.",
+        _ => null
+    };
+
     internal static ReservationArrivalStatus EvaluateArrivalWindow(DateTimeOffset reservationDateTime, DateTimeOffset now)
     {
         var offset = now - reservationDateTime;

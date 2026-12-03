@@ -1106,6 +1106,29 @@ public sealed class DesktopSessionTests
         }, queries);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Desktop_explains_when_it_is_too_early_to_receive_a_reservation(bool activatePreorder)
+    {
+        using var fixture = new Fixture((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal(activatePreorder ? "/api/v1/reservations/27/activate-preorder" : "/api/v1/reservations/27/receive",
+                request.RequestUri!.AbsolutePath);
+            return Task.FromResult(JsonStringResponse(
+                """{"status":409,"detail":"The reservation cannot be received more than 30 minutes in advance."}""",
+                HttpStatusCode.Conflict));
+        });
+        fixture.StartSession();
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => activatePreorder
+            ? fixture.Reservations.ActivatePreOrderAsync(27)
+            : (Task)fixture.Reservations.ReceiveAsync(27));
+        Assert.Equal(HttpStatusCode.Conflict, error.StatusCode);
+        Assert.Contains("30 minutos antes de la reserva", error.Message);
+    }
+
     [Fact]
     public async Task Desktop_reservation_reception_preorder_activation_and_network_recovery_workflow()
     {

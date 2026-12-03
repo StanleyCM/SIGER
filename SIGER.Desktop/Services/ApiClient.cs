@@ -75,14 +75,14 @@ internal sealed class ApiClient(HttpClient http, SessionService session)
                 if (response.StatusCode == HttpStatusCode.Unauthorized && credential is not null)
                     session.Invalidate(credential);
                 if (response.StatusCode == HttpStatusCode.Conflict && method == HttpMethod.Post &&
-                    destination.AbsolutePath.EndsWith("/api/v1/payments", StringComparison.Ordinal))
+                    ConflictTranslator(path) is { } translate)
                 {
                     try
                     {
                         var problem = await response.Content.ReadFromJsonAsync<JsonElement>(timeout.Token).ConfigureAwait(false);
                         if (problem.ValueKind == JsonValueKind.Object && problem.TryGetProperty("detail", out var detail) &&
                             detail.ValueKind == JsonValueKind.String &&
-                            PaymentApiService.TranslatePaymentConflict(detail.GetString()) is { } message)
+                            translate(detail.GetString()) is { } message)
                             throw new ApiException(message, response.StatusCode);
                     }
                     catch (JsonException) { }
@@ -105,6 +105,16 @@ internal sealed class ApiClient(HttpClient http, SessionService session)
         {
             throw new ApiException("SIGER devolvió una respuesta inesperada. Inténtalo de nuevo.");
         }
+    }
+
+    private static Func<string?, string?>? ConflictTranslator(string path)
+    {
+        if (path == "api/v1/payments")
+            return PaymentApiService.TranslatePaymentConflict;
+        if (path.StartsWith("api/v1/reservations/", StringComparison.Ordinal) &&
+            (path.EndsWith("/receive", StringComparison.Ordinal) || path.EndsWith("/activate-preorder", StringComparison.Ordinal)))
+            return ReservationApiService.TranslateReceptionConflict;
+        return null;
     }
 
     private static async Task<T> ReadJsonAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
