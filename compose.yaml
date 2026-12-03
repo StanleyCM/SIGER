@@ -1,0 +1,80 @@
+name: siger
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: SIGER.API/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      AllowedHosts: localhost;127.0.0.1
+      ReverseProxy__KnownProxies__0: 172.29.245.2
+      DataProtection__Ephemeral: 'true'
+      Supabase__Url: ${SIGER_SUPABASE_URL:?Define SIGER_SUPABASE_URL}
+      Supabase__JwtIssuer: ${SIGER_SUPABASE_JWT_ISSUER:-}
+      Supabase__JwtAudience: ${SIGER_SUPABASE_JWT_AUDIENCE:-}
+    secrets:
+      - source: database_connection
+        target: ConnectionStrings__SIGERDatabase
+      - source: supabase_service_role
+        target: Supabase__ServiceRoleKey
+      - source: supabase_ca
+        target: supabase-ca.crt
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/8080
+          printf 'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r protocol status reason <&3
+          test "$$status" = 200
+      interval: 15s
+      timeout: 4s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - app
+
+  web:
+    build: ./siger.web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${SIGER_HTTPS_PORT:-8443}:8443"
+    secrets:
+      - https_cert
+      - https_key
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/healthz]
+      interval: 15s
+      timeout: 4s
+      start_period: 5s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      app:
+        ipv4_address: 172.29.245.2
+
+networks:
+  app:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.29.245.0/24
+          ip_range: 172.29.245.128/25
+
+secrets:
+  database_connection:
+    environment: SIGER_DB_CONNECTION
+  supabase_service_role:
+    environment: SIGER_SUPABASE_SERVICE_ROLE_KEY
+  supabase_ca:
+    file: ${SIGER_SUPABASE_CA_FILE:?Define SIGER_SUPABASE_CA_FILE}
+  https_cert:
+    file: ${SIGER_HTTPS_CERT_FILE:?Define SIGER_HTTPS_CERT_FILE}
+  https_key:
+    file: ${SIGER_HTTPS_KEY_FILE:?Define SIGER_HTTPS_KEY_FILE}

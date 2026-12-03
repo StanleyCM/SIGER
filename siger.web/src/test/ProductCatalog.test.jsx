@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test')
   vi.stubGlobal('fetch', vi.fn(async (url) => {
     if (url.endsWith('/categories')) return Response.json(categories)
-    const category = new URL(url).searchParams.get('categoryId')
+    const category = new URL(url, 'https://web.example.test').searchParams.get('categoryId')
     const items = products.filter((product) => !category || String(product.categoryId) === category)
     return Response.json({ items, totalCount: items.length, totalPages: 1, pageNumber: 1 })
   }))
@@ -38,7 +38,8 @@ function renderPreorder() {
 }
 
 describe('Catálogo agrupado y cantidades de preorden', () => {
-  it('agrupa por categoryId y ordena las conocidas primero, luego las adicionales por nombre', async () => {
+  it.each(['https://api.example.test', '/'])('agrupa por categoryId y ordena las categorías con API en %s', async (base) => {
+    vi.stubEnv('VITE_API_BASE_URL', base)
     render(<ProductCatalog />)
     await screen.findByRole('heading', { name: 'Bruschetta de tomate' })
     expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))
@@ -48,8 +49,11 @@ describe('Catálogo agrupado y cantidades de preorden', () => {
     expect(entries.getByRole('heading', { name: 'Croquetas de queso' })).toBeInTheDocument()
     expect(entries.queryByRole('heading', { name: 'Cheesecake' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Agregar/ })).not.toBeInTheDocument()
+    const apiPrefix = base === '/' ? '/api/v1/public/' : `${base}/api/v1/public/`
+    expect(fetch).toHaveBeenCalledWith(`${apiPrefix}categories`, expect.anything())
     expect(fetch.mock.calls.some(([url]) => {
-      const { searchParams } = new URL(url)
+      if (!url.startsWith(`${apiPrefix}products?`)) return false
+      const { searchParams } = new URL(url, 'https://web.example.test')
       return searchParams.get('pageSize') === '36' && searchParams.get('pageNumber') === '1'
     })).toBe(true)
   })

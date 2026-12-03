@@ -1,0 +1,16 @@
+**
+!SIGER.API/
+!SIGER.Application/
+!SIGER.Domain/
+!SIGER.Infrastructure/
+!SIGER.API/**/*.cs
+!SIGER.Application/**/*.cs
+!SIGER.Domain/**/*.cs
+!SIGER.Infrastructure/**/*.cs
+!SIGER.API/*.csproj
+!SIGER.Application/*.csproj
+!SIGER.Domain/*.csproj
+!SIGER.Infrastructure/*.csproj
+!SIGER.API/appsettings.json
+**/bin/
+**/obj/

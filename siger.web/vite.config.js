@@ -6,7 +6,8 @@ import plugin from '@vitejs/plugin-react';
 export default defineConfig(({ command, mode, isPreview }) => {
     const localDev = command === 'serve' && mode === 'development' && !isPreview;
     const configured = loadEnv(mode, cwd(), 'VITE_').VITE_API_BASE_URL?.trim();
-    if (command === 'build' && !isDeploymentUrl(configured ?? '')) {
+    const sameOriginContainer = mode === 'container' && configured === '/';
+    if (command === 'build' && !sameOriginContainer && !isDeploymentUrl(configured ?? '')) {
         throw new Error('Para compilar SIGER.Web, configura VITE_API_BASE_URL con la URL HTTPS de la API, sin localhost, credenciales, consulta ni fragmento.');
     }
 

@@ -13,5 +13,12 @@ node_modules/
 *.suo 
 *.cache 
 *.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
 SIGER.Web/dist/ 
 SIGER.Web/.vite/ 

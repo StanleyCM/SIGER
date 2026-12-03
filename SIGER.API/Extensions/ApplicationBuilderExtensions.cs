@@ -37,12 +37,12 @@ public static class ApplicationBuilderExtensions
             var http = context.HttpContext;
             await ApiProblems.WriteAsync(http, http.Response.StatusCode, "HTTP request failed.");
         });
-        app.UseHttpsRedirection();
+        app.UseWhen(context => !IsLocalHealthCheck(context), branch => branch.UseHttpsRedirection());
         if (app.Environment.IsProduction())
         {
             app.Use(async (context, next) =>
             {
-                if (context.Request.IsHttps)
+                if (context.Request.IsHttps || IsLocalHealthCheck(context))
                     await next(context);
                 else
                     await ApiProblems.WriteAsync(context, StatusCodes.Status400BadRequest, "HTTPS is required.");
@@ -62,7 +62,11 @@ public static class ApplicationBuilderExtensions
         }
         app.UseAuthentication();
         app.UseAuthorization();
+        app.MapGet("/healthz", () => Results.Ok()).AllowAnonymous();
         app.MapControllers();
         return app;
     }
+
+    private static bool IsLocalHealthCheck(HttpContext context) => context.Request.Path == "/healthz" &&
+        context.Connection.RemoteIpAddress is { } peer && IPAddress.IsLoopback(peer);
 }

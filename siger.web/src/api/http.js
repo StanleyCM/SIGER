@@ -15,8 +15,9 @@ export function unconfirmedWrite(path, status = 0) {
 }
 
 export async function request(path, { method = 'GET', body, token, signal } = {}) {
-  const base = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/+$/, '')
-  if (!base) throw new ApiError(0, 'La conexión con el restaurante aún no está configurada.')
+  const configuredBase = import.meta.env.VITE_API_BASE_URL?.trim()
+  const base = configuredBase?.replace(/\/+$/, '')
+  if (!base && configuredBase !== '/') throw new ApiError(0, 'La conexión con el restaurante aún no está configurada.')
 
   const writing = method === 'POST' || method === 'PATCH'
   const timeout = AbortSignal.timeout(15_000)
