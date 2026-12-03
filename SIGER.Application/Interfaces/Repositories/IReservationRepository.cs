@@ -20,7 +20,8 @@ public interface IReservationRepository
         long? tableId = null,
         ReservationStatus? status = null,
         CancellationToken cancellationToken = default,
-        DateTimeOffset? startDate = null);
+        DateTimeOffset? startDate = null,
+        bool newestFirst = false);
     Task AddAsync(Reservation reservation, CancellationToken cancellationToken = default);
     void Update(Reservation reservation);
 }

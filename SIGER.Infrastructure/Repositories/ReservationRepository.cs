@@ -79,7 +79,8 @@ public class ReservationRepository : IReservationRepository
         long? tableId = null,
         ReservationStatus? status = null,
         CancellationToken cancellationToken = default,
-        DateTimeOffset? startDate = null)
+        DateTimeOffset? startDate = null,
+        bool newestFirst = false)
     {
         var query = _context.Reservations.AsNoTracking().Include(reservation => reservation.User).Include(reservation => reservation.Table).AsQueryable();
         if (userId.HasValue) query = query.Where(reservation => reservation.UserId == userId.Value);
@@ -87,7 +88,10 @@ public class ReservationRepository : IReservationRepository
         if (status.HasValue) query = query.Where(reservation => reservation.Status == status.Value);
         if (startDate.HasValue) query = query.Where(reservation => reservation.ReservationDateTime >= startDate.Value);
         var totalCount = await query.CountAsync(cancellationToken);
-        var items = await query.OrderBy(reservation => reservation.ReservationDateTime).ThenBy(reservation => reservation.Id)
+        var sorted = newestFirst
+            ? query.OrderByDescending(reservation => reservation.CreatedAt).ThenByDescending(reservation => reservation.Id)
+            : query.OrderBy(reservation => reservation.ReservationDateTime).ThenBy(reservation => reservation.Id);
+        var items = await sorted
             .Skip((pageNumber - 1) * pageSize).Take(pageSize).ToArrayAsync(cancellationToken);
         return new PaginatedResult<Reservation>(items, totalCount, pageNumber, pageSize);
     }

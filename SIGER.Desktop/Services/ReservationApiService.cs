@@ -19,7 +19,8 @@ internal sealed class ReservationApiService(ApiClient api)
         long? tableId = null,
         ReservationStatus? status = null,
         CancellationToken cancellationToken = default,
-        DateTimeOffset? startDate = null)
+        DateTimeOffset? startDate = null,
+        bool newestFirst = false)
     {
         if (pageNumber < 1 || pageSize is < 1 or > 200)
             throw new ArgumentOutOfRangeException(nameof(pageSize), "La paginación de reservaciones debe estar entre 1 y 200.");
@@ -36,6 +37,7 @@ internal sealed class ReservationApiService(ApiClient api)
         if (userId.HasValue) query.Add($"userId={userId.Value}");
         if (tableId.HasValue) query.Add($"tableId={tableId.Value}");
         if (status.HasValue) query.Add($"status={Uri.EscapeDataString(status.Value.ToString())}");
+        if (newestFirst) query.Add("newestFirst=true");
         if (startDate.HasValue)
             query.Add($"startDate={Uri.EscapeDataString(startDate.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture))}");
 

@@ -348,6 +348,21 @@ public sealed class GuestPreOrderPostgresTests(ITestOutputHelper output) : IAsyn
             .GetProperty("reservationDateTime").GetDateTimeOffset());
         using var confirmed = await admin.GetAsync("/api/v1/reservations?status=Confirmed&startDate=2026-10-07T16:00:00Z&pageSize=15");
         Assert.Equal(1, (await ReadHttp<JsonElement>(confirmed, HttpStatusCode.OK)).GetProperty("totalCount").GetInt32());
+
+        await Sql("""
+            UPDATE reserva SET fecha_creacion = '2031-01-01 00:00Z'
+            WHERE fecha_hora IN ('2026-10-07 15:59:59Z', '2026-10-07 16:00:00Z');
+            """);
+        var expectedDates = new[] { "2026-10-07T16:00:00Z", "2026-10-07T15:59:59Z" };
+        for (var page = 1; page <= expectedDates.Length; page++)
+        {
+            using var response = await admin.GetAsync($"/api/v1/reservations?tableId=1&status=Pending&newestFirst=true&pageSize=1&pageNumber={page}");
+            var result = await ReadHttp<JsonElement>(response, HttpStatusCode.OK);
+            Assert.Equal(page, result.GetProperty("pageNumber").GetInt32());
+            Assert.Equal(312, result.GetProperty("totalCount").GetInt32());
+            Assert.Equal(DateTimeOffset.Parse(expectedDates[page - 1]), Assert.Single(result.GetProperty("items").EnumerateArray())
+                .GetProperty("reservationDateTime").GetDateTimeOffset());
+        }
     }
 
     [LocalPostgresFact]

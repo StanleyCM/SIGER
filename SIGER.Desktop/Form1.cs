@@ -124,7 +124,7 @@ internal partial class Form1 : Form
         if (isWaiter || isAdmin)
         {
             ordersForm = new OrdersForm(tables, products, orders) { Visible = false };
-            reservationsForm = new ReservationsForm(reservations, tables, identity.UserId) { Visible = false };
+            reservationsForm = new ReservationsForm(reservations, tables, identity.UserId, newestFirst: isWaiter) { Visible = false };
             reservationsForm.OpenOrdersModuleRequested += async (_, nav) =>
             {
                 if (ordersForm is not null && TryOpenSection("orders", loadModule: false))

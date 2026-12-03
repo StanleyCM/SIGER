@@ -56,6 +56,7 @@ internal sealed class ReservationsForm : UserControl
     private int currentPage = 1;
     private int totalPages = 1;
     private int totalCount;
+    private readonly bool newestFirst;
     private bool initialized;
     private bool suppressSelectionChanged;
     private bool suppressFilterReload;
@@ -63,11 +64,12 @@ internal sealed class ReservationsForm : UserControl
 
     internal event EventHandler<ReservationOrdersNavigationArgs>? OpenOrdersModuleRequested;
 
-    internal ReservationsForm(ReservationApiService reservations, TableApiService tables, long currentActorUserId)
+    internal ReservationsForm(ReservationApiService reservations, TableApiService tables, long currentActorUserId, bool newestFirst)
     {
         this.reservations = reservations;
         this.tables = tables;
         this.currentActorUserId = Math.Max(1L, currentActorUserId);
+        this.newestFirst = newestFirst;
 
         Dock = DockStyle.Fill;
         BackColor = ThemeColors.Canvas;
@@ -144,7 +146,7 @@ internal sealed class ReservationsForm : UserControl
         if (pendingOperation is not null) return;
         var tableId = (tableFilterSelect.SelectedItem as TableFilterItem)?.TableId;
         var status = (statusFilterSelect.SelectedItem as StatusFilterItem)?.Status;
-        var page = await reservations.GetPagedAsync(currentPage, DefaultPageSize, null, tableId, status, token);
+        var page = await reservations.GetPagedAsync(currentPage, DefaultPageSize, null, tableId, status, token, newestFirst: newestFirst);
         if (token.IsCancellationRequested || IsDisposed) return;
         var next = page.Items.ToArray();
         var samePage = initialized && page.TotalCount == totalCount &&
@@ -204,7 +206,7 @@ internal sealed class ReservationsForm : UserControl
 
             var tableId = (tableFilterSelect.SelectedItem as TableFilterItem)?.TableId;
             var status = (statusFilterSelect.SelectedItem as StatusFilterItem)?.Status;
-            var page = await reservations.GetPagedAsync(pageNumber, DefaultPageSize, null, tableId, status, cts.Token);
+            var page = await reservations.GetPagedAsync(pageNumber, DefaultPageSize, null, tableId, status, cts.Token, newestFirst: newestFirst);
             if (cts.IsCancellationRequested || IsDisposed) return;
 
             currentReservations = page.Items.ToArray();
@@ -251,6 +253,7 @@ internal sealed class ReservationsForm : UserControl
         Form1.CancelOperationalRead(this);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Form1.GetModuleReadToken(this));
         pendingOperation = cts;
+        UpdatePager();
         try
         {
             await LoadLinkedOrderCoreAsync(res, cts.Token);
@@ -259,6 +262,7 @@ internal sealed class ReservationsForm : UserControl
         finally
         {
             pendingOperation = null;
+            if (!IsDisposed) UpdatePager();
         }
     }
 
@@ -522,6 +526,11 @@ internal sealed class ReservationsForm : UserControl
         }
 
         pageStatusLabel.Text = $"Página {currentPage} de {totalPages} · {totalCount} reservas";
+        UpdatePager();
+    }
+
+    private void UpdatePager()
+    {
         prevPageButton.Enabled = pendingOperation is null && currentPage > 1;
         nextPageButton.Enabled = pendingOperation is null && currentPage < totalPages;
     }
@@ -644,6 +653,7 @@ internal sealed class ReservationsForm : UserControl
     {
         statusFilterSelect.Enabled = tableFilterSelect.Enabled = refreshButton.Enabled = newButton.Enabled = grid.Enabled = !busy;
         receiveAndActivateButton.Enabled = receiveOnlyButton.Enabled = editReservationButton.Enabled = cancelReservationButton.Enabled = !busy;
+        UpdatePager();
         UseWaitCursor = busy;
     }
 
