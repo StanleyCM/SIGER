@@ -96,7 +96,7 @@ try {
             } finally { $jwksClient.Dispose() }
         } catch { Write-Output 'Public JWKS: unavailable; details withheld.' }
     }
-    Write-Output 'Login not performed by this GET-only script; consult BACKEND_AUDIT.md for authentication evidence.'
+    Write-Output 'Login not performed by this GET-only script.'
     Write-Output 'Only HTTP GET requests performed. No remote data or schema changes requested.'
 } finally {
     $client.Dispose()

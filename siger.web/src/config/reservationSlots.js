@@ -11,6 +11,14 @@ export const reservationSchedule = {
 }
 
 const minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+const restaurantDateFormat = new Intl.DateTimeFormat('en', {
+  timeZone: reservationSchedule.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+})
+const restaurantDateTimeFormat = new Intl.DateTimeFormat('en', {
+  timeZone: reservationSchedule.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+
 export const reservationSlots = reservationSchedule.services.map(({ label, start, end }) => ({
   label,
   slots: Array.from({ length: (minutes(end) - minutes(start)) / reservationSchedule.slotIntervalMinutes + 1 }, (_, index) => {
@@ -22,9 +30,7 @@ export const reservationSlots = reservationSchedule.services.map(({ label, start
 }))
 
 export function reservationDateRange(now = new Date()) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
-    timeZone: reservationSchedule.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(now).map(({ type, value }) => [type, value]))
+  const parts = Object.fromEntries(restaurantDateFormat.formatToParts(now).map(({ type, value }) => [type, value]))
   const min = `${parts.year}-${parts.month}-${parts.day}`
   const last = new Date(`${min}T00:00:00Z`)
   last.setUTCDate(last.getUTCDate() + reservationSchedule.maxAdvanceDays)
@@ -36,10 +42,7 @@ export const reservationDateTime = (date, slot) => `${date}T${slot}:00${reservat
 
 export function reservationFormSchedule(value) {
   if (!value) return { date: '', slot: '' }
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
-    timeZone: reservationSchedule.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(value)).map(({ type, value: part }) => [type, part]))
+  const parts = Object.fromEntries(restaurantDateTimeFormat.formatToParts(new Date(value)).map(({ type, value: part }) => [type, part]))
   return { date: `${parts.year}-${parts.month}-${parts.day}`, slot: `${parts.hour}:${parts.minute}` }
 }
 

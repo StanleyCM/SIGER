@@ -11,8 +11,8 @@ builder.Host.UseDefaultServiceProvider(options =>
     options.ValidateScopes = true;
     options.ValidateOnBuild = true;
 });
-builder.Services.AddSigerApi(builder.Configuration);
-builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddSigerApi(builder.Configuration, builder.Environment.IsProduction());
+builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.IsProduction());
 
 var app = builder.Build();
 app.UseSigerApi();

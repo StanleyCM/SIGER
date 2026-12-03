@@ -180,10 +180,12 @@ public class PublicReservationSecurityTests
         Assert.Equal(SIGER.Domain.Enums.OrderStatus.PreOrdered, g.SavedOrder.Status);
     }
 
-    [Fact]
-    public async Task Vite_origin_can_send_reservation_header_but_unknown_origin_is_not_allowed()
+    [Theory]
+    [InlineData("http://localhost:49338")]
+    [InlineData("http://localhost:49338/")]
+    public async Task Configured_origin_can_send_reservation_header_but_unknown_origin_is_not_allowed(string configuredOrigin)
     {
-        using var f = new ApiFactory { AllowedOrigin = "http://localhost:49338" }; using var c = f.Client();
+        using var f = new ApiFactory { AllowedOrigin = configuredOrigin }; using var c = f.Client();
         foreach (var origin in new[] { "http://localhost:49338", "https://unknown.invalid" })
         {
             using var request = new HttpRequestMessage(HttpMethod.Options, "/api/v1/public/reservations/10");

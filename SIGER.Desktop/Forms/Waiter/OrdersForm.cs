@@ -389,22 +389,20 @@ internal sealed class OrdersForm : UserControl
             if (ordersGrid.Parent is { } h)
                 SigerSkeletonOverlay.ToggleOverlay(h, ordersGrid, ordersGridSkeleton, false);
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
-        {
-            if (!IsDisposed && !initialized) HideInitialSkeletons();
-        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (ApiException error) when (!cancellationToken.CanBeCanceled)
         {
             if (!cts.IsCancellationRequested && !IsDisposed)
-            {
-                if (!initialized) HideInitialSkeletons();
                 feedback.ShowMessage(error.Message, SigerBannerTone.Error);
-            }
         }
         finally
         {
             pendingOperation = null;
-            if (!IsDisposed) SetBusy(false);
+            if (!IsDisposed)
+            {
+                if (!initialized) HideInitialSkeletons();
+                SetBusy(false);
+            }
         }
     }
 

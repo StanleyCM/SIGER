@@ -40,7 +40,8 @@ export default function ProductCatalog({ onAdd, onDecrease, items = [], disabled
 
   function selectCategory(nextCategory, buttonEl) {
     setFilter((current) => ({ ...current, category: nextCategory, page: 1 }))
-    buttonEl?.scrollIntoView?.({ inline: 'center', block: 'nearest', behavior: 'smooth' })
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    buttonEl?.scrollIntoView?.({ inline: 'center', block: 'nearest', behavior: reducedMotion ? 'instant' : 'smooth' })
   }
 
   function renderDishAction(product, quantity) {

@@ -69,6 +69,25 @@ internal sealed class ModelFixture : IDisposable
 
 public class ModelTests
 {
+    [Theory]
+    [InlineData("Host=127.0.0.1;SSL Mode=Disable", false, null)]
+    [InlineData("Host=db.example.test;SSL Mode=Require", true, "VerifyFull")]
+    [InlineData("Host=db.example.test;SSL Mode=VerifyFull", true, null)]
+    [InlineData("Host=db.test.supabase.co;SSL Mode=Require", false, "VerifyFull")]
+    [InlineData("Host=pooler.supabase.com:5432;SSL Mode=VerifyFull", false, "Root Certificate")]
+    public void Database_connection_enforces_verified_tls_in_production_and_for_supabase(
+        string connection, bool production, string? expectedError)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:SIGERDatabase"] = connection,
+            ["Supabase:Url"] = "https://test.invalid",
+            ["Supabase:ServiceRoleKey"] = "synthetic-test-only"
+        }).Build();
+        var error = Record.Exception(() => new ServiceCollection().AddInfrastructure(configuration, production));
+        if (expectedError is null) Assert.Null(error);
+        else Assert.Contains(expectedError, Assert.IsType<InvalidOperationException>(error).Message);
+    }
 
     [Fact]
     public void Monetary_precision_is_explicit()

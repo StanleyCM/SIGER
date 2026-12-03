@@ -17,7 +17,7 @@ namespace SIGER.API.Extensions;
 
 public static class ServiceCollectionExtensions
 {
-    public static IServiceCollection AddSigerApi(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddSigerApi(this IServiceCollection services, IConfiguration configuration, bool production)
     {
         var supabase = configuration.GetSection(SupabaseSettings.SectionName).Get<SupabaseSettings>() ?? new();
         var missing = new List<string>();
@@ -104,11 +104,18 @@ public static class ServiceCollectionExtensions
             options.AddPolicy(ApiPolicies.CashierOrAdministrator, policy => policy.RequireAuthenticatedUser().RequireRole(SigerClaims.Administrator, SigerClaims.Cashier));
             options.AddPolicy(ApiPolicies.Reservations, policy => policy.RequireAuthenticatedUser().RequireRole(SigerClaims.Administrator, SigerClaims.Waiter, SigerClaims.Client));
         });
-        var origins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
-        if (origins.Any(origin => origin == "*" || !Uri.TryCreate(origin, UriKind.Absolute, out var parsed) ||
-            (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.AbsolutePath != "/" ||
-            !string.IsNullOrEmpty(parsed.Query) || !string.IsNullOrEmpty(parsed.UserInfo)))
-            throw new InvalidOperationException("Cors:AllowedOrigins must contain explicit HTTP/HTTPS origins without paths or credentials.");
+        var origins = (configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [])
+            .Select(origin =>
+            {
+                if (!Uri.TryCreate(origin, UriKind.Absolute, out var parsed)
+                    || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
+                    || (production && parsed.Scheme != Uri.UriSchemeHttps)
+                    || parsed.AbsolutePath != "/" || parsed.Query.Length != 0 || parsed.Fragment.Length != 0
+                    || parsed.UserInfo.Length != 0 || parsed.Host.Length == 0)
+                    throw new InvalidOperationException("Cors:AllowedOrigins must contain explicit origins (HTTPS in Production) without paths, credentials, queries or fragments.");
+
+                return parsed.GetLeftPart(UriPartial.Authority);
+            }).ToArray();
         services.AddCors(options => options.AddPolicy("ConfiguredOrigins", policy =>
         {
             if (origins.Length > 0) policy.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod();

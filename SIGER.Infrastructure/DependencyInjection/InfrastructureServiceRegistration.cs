@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
 using SIGER.Application.Interfaces.Persistence;
 using SIGER.Application.Interfaces.Repositories;
 using SIGER.Application.Interfaces.Services;
@@ -16,14 +17,13 @@ public static class InfrastructureServiceRegistration
 {
     public static IServiceCollection AddInfrastructure(
         this IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        bool production = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var connectionString = configuration.GetConnectionString("SIGERDatabase")
-            ?? throw new InvalidOperationException(
-                "Connection string 'ConnectionStrings:SIGERDatabase' is not configured.");
+        var connectionString = ReadDatabaseConnectionString(configuration, production);
 
         services.AddDbContext<SIGERDbContext>(options =>
             options.UseNpgsql(connectionString, npgsql => npgsql.MapSIGEREnums()));
@@ -60,6 +60,40 @@ public static class InfrastructureServiceRegistration
         });
 
         return services;
+    }
+
+    private static string ReadDatabaseConnectionString(IConfiguration configuration, bool production)
+    {
+        var value = configuration.GetConnectionString("SIGERDatabase");
+        if (string.IsNullOrWhiteSpace(value))
+            throw new InvalidOperationException("Connection string 'ConnectionStrings:SIGERDatabase' is not configured.");
+
+        NpgsqlConnectionStringBuilder connection;
+        try
+        {
+            connection = new NpgsqlConnectionStringBuilder(value);
+        }
+        catch (ArgumentException)
+        {
+            throw new InvalidOperationException("ConnectionStrings:SIGERDatabase is not a valid PostgreSQL connection string.");
+        }
+
+        var supabase = (connection.Host ?? "").Split(',').Any(host =>
+        {
+            var name = host.Trim().Split(':', 2)[0].TrimEnd('.');
+            return name.EndsWith(".supabase.co", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".supabase.com", StringComparison.OrdinalIgnoreCase);
+        });
+        if ((production || supabase) && connection.SslMode != SslMode.VerifyFull)
+            throw new InvalidOperationException("ConnectionStrings:SIGERDatabase must use SSL Mode=VerifyFull in Production and for Supabase.");
+
+        if (connection.SslMode == SslMode.VerifyFull)
+            connection.GssEncryptionMode = GssEncryptionMode.Disable;
+
+        if ((supabase || !string.IsNullOrWhiteSpace(connection.RootCertificate)) && !File.Exists(connection.RootCertificate))
+            throw new InvalidOperationException("ConnectionStrings:SIGERDatabase must reference a readable Root Certificate file for Supabase or when a custom CA is configured.");
+
+        return connection.ConnectionString;
     }
 
     private sealed class InternalAuditActor : IAuditActor

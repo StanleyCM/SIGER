@@ -31,7 +31,6 @@ SIGER/
 ├── SIGER.Desktop
 ├── siger.web
 ├── SIGER.Tests
-├── docs
 └── scripts
 ```
 

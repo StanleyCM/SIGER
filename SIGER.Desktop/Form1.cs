@@ -592,20 +592,30 @@ internal partial class Form1 : Form
             ReservationsForm => 12_000,
             _ => 0
         };
-        if (foreground && operationalInterval > 0)
-        {
-            operationalTimer.Interval = operationalInterval;
-            operationalTimer.Start();
-        }
+        StartOperationalRefresh(operationalInterval);
     }
 
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
         foreground = true;
-        if (operationalInterval > 0)
+        StartOperationalRefresh(1_000);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (WindowState == FormWindowState.Minimized)
+            StopOperationalRead();
+        else if (foreground && !operationalTimer.Enabled)
+            StartOperationalRefresh(1_000);
+    }
+
+    private void StartOperationalRefresh(int interval)
+    {
+        if (foreground && WindowState != FormWindowState.Minimized && operationalInterval > 0)
         {
-            operationalTimer.Interval = 1_000;
+            operationalTimer.Interval = interval;
             operationalTimer.Start();
         }
     }
