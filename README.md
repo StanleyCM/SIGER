@@ -30,6 +30,24 @@ El panel de administración reúne indicadores de mesas, cocina, reservaciones y
 
 *Panel de SIGER.Desktop en funcionamiento. Recorte de la demostración del 1 de diciembre, previa al cierre de v1.0.0.*
 
+#### Mesero · Salón
+
+Consulta qué mesas están disponibles u ocupadas y abre una orden desde la mesa.
+
+[![Vista del mesero con las mesas y su estado](docs/capturas/desktop-mesero.png)](docs/capturas/desktop-mesero.png)
+
+#### Cocinero · Comandas
+
+Revisa los pedidos pendientes, inicia su preparación y márcalos como listos para servir.
+
+[![Cola de cocina con comandas pendientes, en preparación y listas](docs/capturas/desktop-cocina.png)](docs/capturas/desktop-cocina.png)
+
+#### Cajero · Cobros
+
+Consulta el detalle de la cuenta, elige el método de pago y registra el cobro.
+
+[![Pantalla de caja con el detalle de una cuenta y los métodos de pago](docs/capturas/desktop-cajero.png)](docs/capturas/desktop-cajero.png)
+
 ### SIGER.Web · La experiencia del cliente
 
 El cliente puede consultar el menú y recorrer el proceso de reserva sin crear una cuenta. La preorden es opcional y el pago se registra en caja.
