@@ -25,7 +25,7 @@ La solución tiene tres componentes: **SIGER.Desktop**, la aplicación de Window
 El panel de administración reúne indicadores de mesas, cocina, reservaciones y ventas. El menú lateral cambia según el rol del empleado.
 
 <p align="center">
-  <a href="docs/capturas/escritorio-panel.png"><img src="docs/capturas/escritorio-panel.png" alt="Panel real de SIGER.Desktop: menú lateral e indicadores operativos" width="256"></a>
+  <a href="docs/capturas/escritorio-panel.png"><img src="docs/capturas/escritorio-panel.png" alt="Panel real de SIGER.Desktop: menú lateral e indicadores operativos" width="100%"></a>
 </p>
 
 *Panel de SIGER.Desktop en funcionamiento. Recorte de la demostración del 1 de diciembre, previa al cierre de v1.0.0.*
