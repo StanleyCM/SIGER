@@ -1,59 +1,97 @@
-# SIGER
+<div align="center">
 
-**Sistema Integral de Gestión de Restaurante para Superior Kitchen Essentials**
+<img src="docs/capturas/siger-icon.png" alt="Icono oficial de SIGER" width="88">
 
-SIGER conecta las reservaciones de los clientes con la operación del restaurante. Desde la web, el cliente consulta el menú, reserva una mesa y puede elegir qué pedir antes de llegar. Desde Windows, el personal recibe la reserva, gestiona el pedido en salón y cocina, y registra el cobro en caja.
+# SIGER | Superior Kitchen Essentials
 
-[**Descargar para Windows x64**](https://github.com/StanleyCM/SIGER/releases/download/v1.0.0/SIGER.Desktop-1.0.0-win-x64-Setup.exe) · [Versión v1.0.0](https://github.com/StanleyCM/SIGER/releases/tag/v1.0.0) · [Guía técnica](docs/desarrollo.md)
+**Sistema Integral de Gestión de Restaurante**
 
-![Inicio de Superior Kitchen Essentials en SIGER.Web](docs/capturas/web-inicio.webp)
+Reservas y preórdenes para el cliente. Mesas, cocina y cobros para el equipo. Una API conecta todo el servicio.
 
-## Qué puedes hacer con SIGER
+[**Descargar para Windows x64**](https://github.com/StanleyCM/SIGER/releases/download/v1.0.0/SIGER.Desktop-1.0.0-win-x64-Setup.exe) · [Ver v1.0.0](https://github.com/StanleyCM/SIGER/releases/tag/v1.0.0) · [Guía técnica](docs/desarrollo.md)
 
-| Quién | Dónde | Qué puede hacer |
-| --- | --- | --- |
-| Cliente | Web | Consultar el menú por categoría, comprobar horarios disponibles, reservar sin cuenta, consultar o editar una reserva pendiente con su acceso y añadir una preorden. |
-| Mesero | Windows | Gestionar mesas y reservas, registrar la llegada, activar preórdenes y tomar pedidos. |
-| Cocina | Windows | Consultar las comandas y actualizar su estado hasta que estén listas para servir. |
-| Cajero | Windows | Consultar cuentas pendientes, registrar cobros y revisar el historial de pagos. |
-| Administrador | Windows | Gestionar productos, categorías, promociones y personal, y revisar reportes de ventas y auditoría. |
+</div>
 
-**Ejemplo:** el cliente reserva y añade una preorden. Al llegar, el mesero activa la preorden, cocina prepara la comanda y caja registra el cobro. La web no procesa pagos en línea.
+## Descripción del proyecto
 
-## Capturas de la web
+**SIGER** es un proyecto académico de gestión de restaurantes desarrollado para **Superior Kitchen Essentials**. Su objetivo es que una reserva hecha por internet llegue al equipo de salón y pueda seguirse hasta el cobro, sin llevar registros separados para la web, el mesero, la cocina y la caja.
 
-**Reservar una mesa.** El cliente indica cuántas personas van, elige una fecha y consulta los horarios antes de enviar la solicitud.
+La solución tiene tres componentes: **SIGER.Desktop**, la aplicación de Windows para el personal; **SIGER.Web**, el sitio para los clientes; y **SIGER.API**, que concentra las reglas de negocio y el acceso a los datos.
 
-![Formulario de reservación de SIGER.Web con campos de contacto, fecha y horarios](docs/capturas/web-reservas.webp)
+## El sistema en pantalla
 
-*Capturas tomadas del código de SIGER.Web en [esta revisión de la rama principal](https://github.com/StanleyCM/SIGER/tree/0a314fa6a1c4a8725823f11050ce96663e012abd), sin datos de clientes.*
+### SIGER.Desktop · El restaurante por dentro
 
-## Cómo probarlo
+El panel de administración reúne indicadores de mesas, cocina, reservaciones y ventas. El menú lateral cambia según el rol del empleado.
 
-### Instalar la aplicación de Windows
+<p align="center">
+  <a href="docs/capturas/escritorio-panel.png"><img src="docs/capturas/escritorio-panel.png" alt="Panel real de SIGER.Desktop: menú lateral e indicadores operativos" width="520"></a>
+</p>
 
-1. Descarga el [instalador x64](https://github.com/StanleyCM/SIGER/releases/download/v1.0.0/SIGER.Desktop-1.0.0-win-x64-Setup.exe). Incluye el entorno de .NET y no tiene firma digital. Puedes comparar el archivo con el [SHA-256 publicado](https://github.com/StanleyCM/SIGER/releases/download/v1.0.0/SHA256SUMS.txt).
-2. Durante la instalación, conserva la URL de una API ya configurada o selecciona la opción que corresponda a tu entorno local: API nativa o Docker Compose.
-3. Abre **SIGER Desktop** desde Inicio e inicia sesión con una cuenta de personal. Las pantallas disponibles dependen de tu rol.
+*Panel de SIGER.Desktop en funcionamiento. Recorte de la demostración del 1 de diciembre, previa al cierre de v1.0.0.*
 
-**Antes de instalar:** el instalador solo incluye la aplicación de Windows. Para iniciar sesión y trabajar necesitas una instancia de SIGER.API en ejecución y una cuenta activa con rol de personal.
+### SIGER.Web · La experiencia del cliente
 
-### Levantar la web y la API
+El cliente puede consultar el menú y recorrer el proceso de reserva sin crear una cuenta. La preorden es opcional y el pago se registra en caja.
 
-El repositorio no ofrece una demo pública. Para probar el flujo completo en tu equipo, necesitas un proyecto Supabase con el esquema base de SIGER ya configurado. Los scripts SQL del repositorio complementan ese esquema; no lo crean desde cero.
+| Inicio | Reservar mesa |
+| :---: | :---: |
+| [![Portada pública de Superior Kitchen Essentials](docs/capturas/web-inicio.webp)](docs/capturas/web-inicio.webp) | [![Formulario de reservación de SIGER.Web](docs/capturas/web-reservas.webp)](docs/capturas/web-reservas.webp) |
 
-- **Con Docker Compose:** sigue la [configuración de Supabase](docs/desarrollo.md#configuración-de-supabase) y el [arranque con Compose](docs/desarrollo.md#ejecución-mediante-docker-compose). Con la aplicación en ejecución, abre `https://localhost:8443` con la configuración predeterminada.
-- **Desde Visual Studio y Vite:** sigue la [guía de ejecución local](docs/desarrollo.md#ejecución-desde-visual-studio). Por defecto, la API escucha en `http://localhost:5179` y la web en `http://localhost:49338`.
+*Capturas de SIGER.Web ejecutado desde la rama principal. Haz clic en cada imagen para ampliarla.*
 
-## Cómo está construido
+## Características principales
 
-| Componente | Tecnología y función |
+| Perfil | Funciones |
 | --- | --- |
-| [SIGER.Web](siger.web/) | React y Vite. Sitio público para el menú, las reservas y las preórdenes. |
-| [SIGER.Desktop](SIGER.Desktop/) | Windows Forms sobre .NET 10. Operación del restaurante según el rol. |
-| [SIGER.API](SIGER.API/) | ASP.NET Core. API compartida para ambas aplicaciones. |
-| Datos y autenticación | PostgreSQL y Supabase Auth, con Entity Framework Core y Npgsql para la persistencia. |
+| **Cliente · Web** | Consulta el menú por categoría, verifica horarios, solicita una mesa, consulta o edita una reserva pendiente con su acceso y añade una preorden. |
+| **Mesero · Windows** | Gestiona mesas y reservaciones, registra llegadas, activa preórdenes y toma pedidos. |
+| **Cocina · Windows** | Consulta las comandas y marca el avance de cada pedido hasta que esté listo para servir. |
+| **Cajero · Windows** | Consulta cuentas pendientes, registra el cobro y revisa el historial de pagos. |
+| **Administrador · Windows** | Supervisa la operación y administra catálogo, promociones y personal. Consulta reportes de ventas y auditoría. |
 
-En la [guía técnica](docs/desarrollo.md) están la arquitectura por capas, la configuración, los comandos de compilación, las pruebas y la generación del instalador. Para los resultados de validación de v1.0.0, consulta las [notas de la versión](https://github.com/StanleyCM/SIGER/releases/tag/v1.0.0).
+### Ejemplo: una reserva con preorden
+
+1. **El cliente** elige fecha, horario y cantidad de personas. Tras reservar, agrega platos a su preorden.
+2. **El mesero** registra su llegada y activa la preorden para enviarla a cocina.
+3. **Cocina** recibe la comanda y actualiza su estado durante la preparación.
+4. **Caja** registra el pago. El cobro no se realiza en la web.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+    W["SIGER.Web · Clientes"] -->|HTTP| A["SIGER.API"]
+    D["SIGER.Desktop · Personal"] -->|HTTP| A
+    A --> U["Application · Casos de uso"]
+    U --> R["Domain · Reglas y entidades"]
+    A --> I["Infrastructure · Persistencia e identidad"]
+    I --> P["Supabase · PostgreSQL y Auth"]
+```
+
+La web y la app de Windows consultan la API; ninguna se conecta directamente a PostgreSQL. La API valida la identidad y el rol antes de ejecutar las operaciones del personal.
+
+| Parte del proyecto | Responsabilidad y tecnología |
+| --- | --- |
+| [SIGER.Desktop](SIGER.Desktop/) | Aplicación nativa de Windows con Windows Forms y .NET 10. |
+| [SIGER.Web](siger.web/) | Portal público con React 19 y Vite. |
+| [SIGER.API](SIGER.API/) | API REST con ASP.NET Core, JWT y Swagger en desarrollo. |
+| [Domain](SIGER.Domain/) y [Application](SIGER.Application/) | Entidades, reglas de negocio y casos de uso. |
+| [Infrastructure](SIGER.Infrastructure/) | Acceso a PostgreSQL mediante EF Core y Npgsql, e integración con Supabase Auth. |
+| [Pruebas .NET](SIGER.Tests/) y [pruebas web](siger.web/src/test/) | xUnit y Vitest para verificar reglas, API y comportamiento de las interfaces. |
+
+## Resultados y validación
+
+La [versión v1.0.0](https://github.com/StanleyCM/SIGER/releases/tag/v1.0.0) se publicó con **213 pruebas .NET y 31 pruebas web aprobadas**, compilación Release correcta y verificación del catálogo con Docker Compose. Esos resultados corresponden al cierre de la versión; los pasos para reproducirlos están en la [guía técnica](docs/desarrollo.md#compilación-y-pruebas).
+
+## Cómo probar SIGER
+
+| Si quieres… | Empieza aquí |
+| --- | --- |
+| **Usar la app en Windows** | Descarga el [instalador x64](https://github.com/StanleyCM/SIGER/releases/download/v1.0.0/SIGER.Desktop-1.0.0-win-x64-Setup.exe). Incluye .NET, pero no la API ni una cuenta. Necesitas una instancia de SIGER.API activa y acceso como personal. El instalador no tiene firma digital; puedes verificar su [SHA-256](https://github.com/StanleyCM/SIGER/releases/download/v1.0.0/SHA256SUMS.txt). |
+| **Levantar la web y la API** | Sigue la [guía de Docker Compose](docs/desarrollo.md#ejecución-mediante-docker-compose) o el [arranque con Visual Studio y Vite](docs/desarrollo.md#ejecución-desde-visual-studio). |
+| **Revisar el código o las pruebas** | Abre [SIGER.slnx](SIGER.slnx) y consulta la [guía técnica](docs/desarrollo.md) para configuración, compilación y pruebas. |
+
+**Alcance de la versión:** no se incluye una demo pública. Para levantar el flujo completo necesitas un proyecto Supabase con el esquema base de SIGER. Los scripts versionados complementan ese esquema; no crean la base completa desde cero.
 
 **Autor:** [Stanley Camacho Abreu](https://github.com/StanleyCM)
