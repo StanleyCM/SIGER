@@ -40,6 +40,16 @@ El cliente puede consultar el menú y recorrer el proceso de reserva sin crear u
 
 *Capturas de SIGER.Web ejecutado desde la rama principal. Haz clic en cada imagen para ampliarla.*
 
+**Menú por categorías.** El cliente puede explorar los platos y ver sus precios antes de reservar.
+
+[![Menú de SIGER.Web con filtros por categoría, fotos y precios](docs/capturas/web-menu.png)](docs/capturas/web-menu.png)
+
+**Preorden opcional.** Tras solicitar la reserva, el cliente puede añadir platos al carrito y revisar el resumen al guardarlo. La reserva sigue pendiente hasta que el restaurante la confirme.
+
+| Elegir platos | Preorden registrada |
+| :---: | :---: |
+| [![Selección de platos y carrito de preorden](docs/capturas/web-preorden.png)](docs/capturas/web-preorden.png) | [![Reserva recibida y resumen de la preorden registrada](docs/capturas/web-preorden-registrada.png)](docs/capturas/web-preorden-registrada.png) |
+
 ## Características principales
 
 | Perfil | Funciones |
